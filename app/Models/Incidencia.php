@@ -110,7 +110,7 @@ class Incidencia extends Model
 
     /**
      * HU07: búsqueda de incidencias con filtros combinables.
-     * «q» acepta coincidencias parciales del código de la incidencia o del código patrimonial del dispositivo.
+     * «q» acepta coincidencias parciales del código de la incidencia, del código interno o del código patrimonial del dispositivo.
      */
     public function scopeFiltrar(Builder $consulta, array $filtros): Builder
     {
@@ -121,7 +121,7 @@ class Incidencia extends Model
                 $patron = '%'.addcslashes($texto, '\\%_').'%';
                 $q->where(function (Builder $q) use ($patron) {
                     $q->where('codigo', 'like', $patron)
-                        ->orWhereHas('dispositivo', fn ($d) => $d->where('codigo_patrimonial', 'like', $patron));
+                        ->orWhereHas('dispositivo', fn ($d) => $d->where(fn ($w) => $w->where('codigo', 'like', $patron)->orWhere('codigo_patrimonial', 'like', $patron)));
                 });
             })
             ->when(in_array($filtros['estado'] ?? null, self::ESTADOS, true), fn ($q) => $q->where('estado', $filtros['estado']))

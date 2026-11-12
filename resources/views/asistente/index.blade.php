@@ -1,101 +1,96 @@
 @extends('layouts.app')
 
-@section('titulo', 'Asistente WhatsApp')
+@section('titulo', 'Asistente')
 
 @section('contenido')
-    {{-- Sprint 5 - HU17: estado de la conexión e indicadores del asistente --}}
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
-        <div>
-            <h1 class="h3 mb-0"><i class="bi bi-whatsapp"></i> Asistente virtual de WhatsApp</h1>
-            <p class="text-muted small mb-0">WhatsApp Business Cloud API para los mensajes y Gemini API para interpretar el lenguaje natural.</p>
-        </div>
-        <span class="badge fs-6 {{ $listo ? 'bg-success' : 'bg-warning text-dark' }}">
-            {{ $listo ? 'Conexión configurada' : 'Configuración incompleta' }}
-        </span>
+        <h1 class="h3 mb-0"><i class="bi bi-robot"></i> Asistente virtual de WhatsApp</h1>
     </div>
 
-    <div class="row g-3 mb-3">
+    {{-- Indicadores de uso --}}
+    <div class="row g-3 mb-4">
+        @foreach($indicadores as $i)
+            <div class="col-6 col-lg-4 col-xl-2">
+                <div class="card h-100">
+                    <div class="sg-stat">
+                        <div class="sg-stat-icon bg-{{ $i['color'] }}-subtle text-{{ $i['color'] }}-emphasis"><i class="bi {{ $i['icono'] }}"></i></div>
+                        <div>
+                            <div class="sg-stat-num">{{ $i['valor'] }}</div>
+                            <div class="sg-stat-lbl">{{ $i['etiqueta'] }}</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        @endforeach
+    </div>
+
+    <div class="row g-3 mb-4">
+        {{-- Estado de la conexión --}}
         <div class="col-lg-5">
             <div class="card shadow-sm h-100">
                 <div class="card-body">
-                    <h2 class="h6 text-uppercase text-muted fw-bold mb-3">Configuración (.env)</h2>
+                    <h2 class="h6 text-uppercase text-muted fw-bold mb-3">Estado de la conexión</h2>
                     <ul class="list-unstyled mb-3">
-                        @foreach($conexion as [$etiqueta, $ok])
-                            <li class="mb-1">
-                                <i class="bi {{ $ok ? 'bi-check-circle-fill text-success' : 'bi-x-circle-fill text-danger' }}"></i>
-                                {{ $etiqueta }}
+                        @foreach($conexion as $nombre => $configurado)
+                            <li class="d-flex justify-content-between align-items-center border-bottom py-2">
+                                <span>{{ $nombre }}</span>
+                                @if($configurado)
+                                    <span class="badge bg-success">Configurado</span>
+                                @else
+                                    <span class="badge bg-danger">Falta en el .env</span>
+                                @endif
                             </li>
                         @endforeach
                     </ul>
-                    <label class="form-label small mb-1" for="url-webhook">URL del webhook para Meta (debe ser HTTPS público)</label>
-                    <input id="url-webhook" type="text" class="form-control form-control-sm" value="{{ $urlWebhook }}" readonly>
-                    <div class="form-text">Sin API key de Gemini, el asistente interpreta los mensajes con reglas de palabras clave.</div>
+                    <div class="small text-muted mb-1">Dirección del webhook (se registra en Meta for Developers):</div>
+                    <code class="d-block text-break">{{ $webhook }}</code>
+                    @unless(str_starts_with($webhook, 'https://'))
+                        <div class="alert alert-warning small mt-2 mb-0 py-2">
+                            Esta es la dirección local. Para Meta usa la del túnel:
+                            <code>https://…trycloudflare.com/webhook/whatsapp</code> (abre este panel desde esa dirección para verla aquí).
+                        </div>
+                    @endunless
+                    <div class="small text-muted mt-3 mb-1">Comprobar toda la conexión antes de probar desde el celular:</div>
+                    <code class="d-block text-break">php artisan whatsapp:diagnostico --url={{ str_starts_with($webhook, 'https://') ? $webhook : 'https://…trycloudflare.com/webhook/whatsapp' }}</code>
+                    <p class="small text-muted mt-3 mb-0">Las claves nunca se muestran: solo si están configuradas. Si Gemini no está configurado,
+                        el asistente sigue funcionando con las reglas locales.</p>
                 </div>
             </div>
         </div>
+
+        {{-- Últimos mensajes --}}
         <div class="col-lg-7">
-            <div class="row g-2">
-                @foreach($tarjetas as [$etiqueta, $valor, $icono, $color])
-                    <div class="col-6 col-md-4">
-                        <div class="card h-100">
-                            <div class="sg-stat">
-                                <div class="sg-stat-icon bg-{{ $color }}-subtle text-{{ $color }}-emphasis"><i class="bi {{ $icono }}"></i></div>
-                                <div>
-                                    <div class="sg-stat-num">{{ $valor }}</div>
-                                    <div class="sg-stat-lbl">{{ $etiqueta }}</div>
-                                </div>
-                            </div>
+            <div class="card shadow-sm h-100">
+                <div class="card-body">
+                    <h2 class="h6 text-uppercase text-muted fw-bold mb-3">Últimos mensajes</h2>
+                    @if($mensajes->isEmpty())
+                        <p class="text-muted mb-0">Todavía no hay mensajes. Escribe al número de WhatsApp del asistente o usa
+                            <code>php artisan whatsapp:simular</code>.</p>
+                    @else
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead class="table-light">
+                                <tr><th>Fecha</th><th>Usuario</th><th>Mensaje</th><th>Intención</th><th>Intérprete</th><th>Envío</th></tr>
+                                </thead>
+                                <tbody>
+                                @foreach($mensajes as $m)
+                                    <tr>
+                                        <td class="text-nowrap small">{{ $m->created_at?->format('d/m H:i') }}</td>
+                                        <td class="small">{{ $m->usuario?->name ?? $m->telefono }}</td>
+                                        <td class="small">{{ \Illuminate\Support\Str::limit((string) $m->texto, 60) }}</td>
+                                        <td><span class="badge text-bg-light border">{{ $m->intencion ?? '—' }}</span></td>
+                                        <td class="small">{{ $m->interprete ?? '—' }}</td>
+                                        <td>
+                                            <span class="badge bg-{{ $m->estado_envio === 'enviado' ? 'success' : ($m->estado_envio === 'error' ? 'danger' : 'secondary') }}">{{ $m->estado_envio }}</span>
+                                        </td>
+                                    </tr>
+                                @endforeach
+                                </tbody>
+                            </table>
                         </div>
-                    </div>
-                @endforeach
+                    @endif
+                </div>
             </div>
         </div>
     </div>
-
-    <div class="card shadow-sm">
-        <div class="card-header bg-white"><h2 class="h6 mb-0">Últimos mensajes</h2></div>
-        <div class="table-responsive">
-            <table class="table table-hover align-middle mb-0">
-                <thead class="table-light">
-                <tr>
-                    <th>Fecha</th>
-                    <th>Sentido</th>
-                    <th>Número</th>
-                    <th>Usuario</th>
-                    <th>Mensaje</th>
-                    <th>Intención / envío</th>
-                </tr>
-                </thead>
-                <tbody>
-                @forelse($mensajes as $m)
-                    <tr>
-                        <td class="small text-nowrap">{{ $m->created_at->format('d/m/Y H:i') }}</td>
-                        <td>
-                            @if($m->direccion === \App\Models\WhatsappMensaje::ENTRANTE)
-                                <span class="badge bg-light text-secondary border"><i class="bi bi-arrow-down-left"></i> Recibido</span>
-                            @else
-                                <span class="badge bg-success-subtle text-success-emphasis"><i class="bi bi-arrow-up-right"></i> Enviado</span>
-                            @endif
-                        </td>
-                        <td class="small">{{ \App\Support\Telefono::enmascarar($m->telefono) }}</td>
-                        <td class="small">{{ $m->usuario?->name ?? 'No registrado' }}</td>
-                        <td class="small" style="max-width: 28rem">{!! nl2br(e(\Illuminate\Support\Str::limit($m->contenido, 220))) !!}</td>
-                        <td class="small">
-                            @if($m->intencion)
-                                <span class="badge bg-info-subtle text-info-emphasis">{{ str_replace('_', ' ', $m->intencion) }}</span>
-                                <span class="text-muted">({{ $m->interprete }})</span>
-                            @elseif($m->estado_envio)
-                                <span class="badge {{ $m->estado_envio === 'error' ? 'bg-danger' : 'bg-secondary' }}">{{ $m->estado_envio }}</span>
-                            @endif
-                        </td>
-                    </tr>
-                @empty
-                    <tr><td colspan="6" class="text-center text-muted py-4">Aún no hay mensajes. Escribe al número de WhatsApp de prueba para iniciar.</td></tr>
-                @endforelse
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <div class="mt-3">{{ $mensajes->links('pagination::bootstrap-5') }}</div>
 @endsection

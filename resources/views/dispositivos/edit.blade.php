@@ -3,7 +3,7 @@
 @section('titulo', 'Editar dispositivo')
 
 @section('contenido')
-    <h1 class="h3 mb-3">Editar dispositivo {{ $dispositivo->codigo_patrimonial }}</h1>
+    <h1 class="h3 mb-3">Editar dispositivo {{ $dispositivo->codigo }}</h1>
 
     <div class="card shadow-sm">
         <div class="card-body">

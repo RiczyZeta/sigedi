@@ -15,6 +15,12 @@ use PhpOffice\PhpSpreadsheet\IOFactory;
 /**
  * HU06 - Importación del inventario desde Excel (.xlsx).
  * Las filas con errores se informan (con su número de fila) sin detener la importación de las filas válidas.
+ *
+ * Sprint 5 - HU24:
+ * - El código patrimonial es opcional; si viene, no puede repetirse.
+ * - Cada fila válida recibe su código interno (DIS-NNNN) en el orden del archivo; las filas con errores no consumen código.
+ * - Se rechazan las series repetidas (ya registradas o repetidas dentro del archivo); «S/N» y similares se guardan sin serie.
+ * - Si el archivo trae una columna «codigo», se ignora (lo asigna el sistema) y se informa en el resumen.
  */
 class ImportadorDispositivos
 {
@@ -31,10 +37,10 @@ class ImportadorDispositivos
         'responsable_correo',
     ];
 
-    private const OBLIGATORIAS = ['codigo_patrimonial', 'tipo'];
+    private const OBLIGATORIAS = ['tipo'];
 
     /**
-     * @return array{total:int, creados:int, errores:array<int, array{fila:int, mensaje:string}>}
+     * @return array{total:int, creados:int, errores:array<int, array{fila:int, mensaje:string}>, asignados:array<int, array{fila:int, codigo:string, codigo_patrimonial:?string, descripcion:string}>, avisos:array<int, string>}
      *
      * @throws InvalidArgumentException si el archivo no es un .xlsx válido o no tiene las columnas obligatorias
      */
@@ -61,9 +67,18 @@ class ImportadorDispositivos
         // Listas de referencia en minúsculas para comparar sin distinguir mayúsculas
         $ubicaciones = Ubicacion::all()->mapWithKeys(fn ($u) => [Str::lower($u->nombre) => $u->id])->all();
         $usuarios = User::all()->mapWithKeys(fn ($u) => [Str::lower($u->email) => $u->id])->all();
-        $codigosExistentes = Dispositivo::pluck('codigo_patrimonial')
+        $codigosExistentes = Dispositivo::whereNotNull('codigo_patrimonial')->pluck('codigo_patrimonial')
             ->mapWithKeys(fn ($c) => [Str::lower($c) => true])->all();
-        $codigosVistos = [];   // código => fila donde se creó
+        $seriesExistentes = Dispositivo::whereNotNull('serie')->pluck('serie')
+            ->mapWithKeys(fn ($s) => [Str::lower($s) => true])->all();
+        $codigosVistos = [];   // código patrimonial => fila donde se creó
+        $seriesVistas = [];    // serie => fila donde se creó
+
+        $avisos = [];
+        if (in_array('codigo', $encabezado, true)) {
+            $avisos[] = 'La columna «codigo» se ignoró: el código interno (DIS-NNNN) lo asigna SIGEDI.';
+        }
+        $asignados = [];
 
         $total = 0;
         $creados = 0;
@@ -85,12 +100,16 @@ class ImportadorDispositivos
 
             $total++;
 
+            // HU24: patrimonial y serie opcionales; vacío, «S/N», «N/A», etc. => sin dato
+            $datos['codigo_patrimonial'] = Dispositivo::normalizarCodigoPatrimonial($datos['codigo_patrimonial'] ?? null) ?? '';
+            $datos['serie'] = Dispositivo::normalizarSerie($datos['serie'] ?? null) ?? '';
+
             // "En mantenimiento" -> en_mantenimiento; vacío -> operativo
             $estado = Str::slug($datos['estado'] ?? '', '_');
             $datos['estado'] = $estado === '' ? 'operativo' : $estado;
 
             $mensajes = Validator::make($datos, [
-                'codigo_patrimonial' => ['required', 'max:40'],
+                'codigo_patrimonial' => ['nullable', 'max:40'],
                 'tipo' => ['required', 'max:40'],
                 'marca' => ['nullable', 'max:60'],
                 'modelo' => ['nullable', 'max:80'],
@@ -98,7 +117,6 @@ class ImportadorDispositivos
                 'caracteristicas' => ['nullable', 'max:2000'],
                 'estado' => [Rule::in(Dispositivo::ESTADOS)],
             ], [
-                'codigo_patrimonial.required' => 'Falta el código patrimonial.',
                 'tipo.required' => 'Falta el tipo de dispositivo.',
                 'max' => 'El campo :attribute es demasiado largo.',
                 'estado.in' => 'El estado debe ser: operativo, en mantenimiento, inoperativo o de baja.',
@@ -110,6 +128,15 @@ class ImportadorDispositivos
                     $mensajes[] = 'El código patrimonial ya está registrado en el sistema.';
                 } elseif (isset($codigosVistos[$codigoClave])) {
                     $mensajes[] = "El código patrimonial está repetido en el archivo (fila {$codigosVistos[$codigoClave]}).";
+                }
+            }
+
+            $serieClave = Str::lower($datos['serie'] ?? '');
+            if ($serieClave !== '') {
+                if (isset($seriesExistentes[$serieClave])) {
+                    $mensajes[] = 'La serie ya está registrada en el sistema (posible equipo duplicado).';
+                } elseif (isset($seriesVistas[$serieClave])) {
+                    $mensajes[] = "La serie está repetida en el archivo (fila {$seriesVistas[$serieClave]}).";
                 }
             }
 
@@ -137,8 +164,8 @@ class ImportadorDispositivos
                 continue;
             }
 
-            Dispositivo::create([
-                'codigo_patrimonial' => $datos['codigo_patrimonial'],
+            $dispositivo = Dispositivo::registrar([
+                'codigo_patrimonial' => $datos['codigo_patrimonial'] ?: null,
                 'tipo' => $datos['tipo'],
                 'marca' => ($datos['marca'] ?? '') ?: null,
                 'modelo' => ($datos['modelo'] ?? '') ?: null,
@@ -149,10 +176,21 @@ class ImportadorDispositivos
                 'responsable_id' => $responsableId,
             ]);
 
-            $codigosVistos[$codigoClave] = $numeroFila;
+            if ($codigoClave !== '') {
+                $codigosVistos[$codigoClave] = $numeroFila;
+            }
+            if ($serieClave !== '') {
+                $seriesVistas[$serieClave] = $numeroFila;
+            }
             $creados++;
+            $asignados[] = [
+                'fila' => $numeroFila,
+                'codigo' => $dispositivo->codigo,
+                'codigo_patrimonial' => $dispositivo->codigo_patrimonial,
+                'descripcion' => $dispositivo->descripcionCorta(),
+            ];
         }
 
-        return ['total' => $total, 'creados' => $creados, 'errores' => $errores];
+        return ['total' => $total, 'creados' => $creados, 'errores' => $errores, 'asignados' => $asignados, 'avisos' => $avisos];
     }
 }

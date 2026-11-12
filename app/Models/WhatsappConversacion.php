@@ -3,22 +3,26 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** Sprint 5 - HU20: estado de la conversación de reporte por WhatsApp. */
+/**
+ * HU20 - Estado del reporte de incidencia en curso para un número de WhatsApp.
+ * Vence a los 30 minutos sin respuesta: una respuesta tardía no se asocia a un reporte antiguo.
+ */
 class WhatsappConversacion extends Model
 {
-    public const INICIO = 'inicio';
-    public const ESPERAR_DISPOSITIVO = 'esperar_dispositivo';
-    public const ESPERAR_DESCRIPCION = 'esperar_descripcion';
-    public const CONFIRMAR_REPORTE = 'confirmar_reporte';
+    public const VIGENCIA_MINUTOS = 30;
 
-    /** Minutos de inactividad tras los cuales la conversación se reinicia. */
-    public const MINUTOS_VIGENCIA = 30;
+    public const INICIO = 'inicio';
+
+    public const ESPERAR_DISPOSITIVO = 'esperar_dispositivo';
+
+    public const ESPERAR_DESCRIPCION = 'esperar_descripcion';
+
+    public const CONFIRMAR_REPORTE = 'confirmar_reporte';
 
     protected $table = 'whatsapp_conversaciones';
 
-    protected $fillable = ['telefono', 'user_id', 'paso', 'datos', 'expira_at'];
+    protected $fillable = ['telefono', 'user_id', 'estado', 'datos', 'expira_at'];
 
     protected function casts(): array
     {
@@ -28,32 +32,40 @@ class WhatsappConversacion extends Model
         ];
     }
 
-    public function usuario(): BelongsTo
+    /** Conversación vigente del número; si vencio (o no existe) comienza una nueva en «inicio». */
+    public static function vigente(string $telefono, int $userId): self
     {
-        return $this->belongsTo(User::class, 'user_id');
+        $conversacion = static::firstOrNew(['telefono' => $telefono]);
+        $conversacion->user_id = $userId;
+
+        if (! $conversacion->exists || $conversacion->vencio()) {
+            $conversacion->estado = self::INICIO;
+            $conversacion->datos = null;
+            $conversacion->expira_at = null;
+        }
+
+        return $conversacion;
     }
 
-    public function vencida(): bool
+    public function vencio(): bool
     {
-        return $this->expira_at !== null && $this->expira_at->isPast();
+        return $this->estado !== self::INICIO && $this->expira_at !== null && $this->expira_at->isPast();
     }
 
-    public function avanzar(string $paso, array $datos = []): void
+    /** Pasa a otro estado, conserva los datos reunidos y renueva el plazo de 30 minutos. */
+    public function avanzar(string $estado, array $datos = []): void
     {
-        $this->update([
-            'paso' => $paso,
-            'datos' => $datos,
-            'expira_at' => now()->addMinutes(self::MINUTOS_VIGENCIA),
-        ]);
+        $this->estado = $estado;
+        $this->datos = array_merge($this->datos ?? [], $datos);
+        $this->expira_at = now()->addMinutes(self::VIGENCIA_MINUTOS);
+        $this->save();
     }
 
     public function reiniciar(): void
     {
-        $this->update(['paso' => self::INICIO, 'datos' => null, 'expira_at' => null]);
-    }
-
-    public function dato(string $clave, mixed $defecto = null): mixed
-    {
-        return $this->datos[$clave] ?? $defecto;
+        $this->estado = self::INICIO;
+        $this->datos = null;
+        $this->expira_at = null;
+        $this->save();
     }
 }

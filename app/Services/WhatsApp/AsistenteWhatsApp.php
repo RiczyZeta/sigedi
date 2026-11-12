@@ -7,356 +7,413 @@ use App\Models\Incidencia;
 use App\Models\Role;
 use App\Models\User;
 use App\Models\WhatsappConversacion;
-use App\Models\WhatsappMensaje;
-use App\Support\Telefono;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Str;
+use Closure;
+use Illuminate\Support\Facades\Log;
 
 /**
- * Sprint 5 - Asistente virtual de SIGEDI en WhatsApp.
- * HU18: consultas en lenguaje natural sobre dispositivos e incidencias.
- * HU20: reporte de incidencias con confirmación del dispositivo y entrega del número de ticket.
+ * Asistente virtual de SIGEDI en WhatsApp.
  *
- * Todas las respuestas se arman con datos de la base de datos (RNF08): si un dato no existe,
- * el asistente lo dice en lugar de inventarlo.
+ * Semana 9  (HU17 + HU19): identifica al remitente por su número registrado.
+ * Semana 10 (HU18 + HU20): consultas en lenguaje natural y reporte de incidencias con confirmación.
+ *
+ * Regla de diseño: la interpretación del mensaje (Interprete) puede apoyarse en Gemini, pero las
+ * respuestas se arman SIEMPRE con datos de la base de datos (RNF08). Un dato inexistente se informa como tal.
  */
 class AsistenteWhatsApp
 {
-    private const MIN_DESCRIPCION = 10;
+    public const MENSAJE_RESTRINGIDO = "🔒 Acceso restringido.\n"
+        ."Este número no está registrado en SIGEDI o su usuario está inactivo.\n"
+        .'Si eres docente o personal de la I.E. INA 54, solicita tu registro al área de Cómputo/TI.';
 
-    public function __construct(
-        private readonly Interprete $interprete,
-        private readonly WhatsAppCliente $cliente,
-    ) {
-    }
+    public const MENSAJE_SOLO_TEXTO = 'Por ahora solo puedo leer mensajes de texto. Escribe tu consulta, por favor.';
 
-    /**
-     * Procesa un mensaje entrante y responde en el mismo chat.
-     *
-     * @return string|null  texto de la respuesta (null si el mensaje ya se había procesado)
-     */
-    public function procesar(string $telefono, string $texto, ?string $waMessageId = null, string $tipo = 'text', bool $enviar = true): ?string
+    /** Longitud máxima del mensaje que se procesa (límite de la capa gratuita y de privacidad). */
+    public const LIMITE_MENSAJE = 1000;
+
+    private const MINIMO_DESCRIPCION = 10;
+
+    public function __construct(private Interprete $interprete) {}
+
+    /** HU19: devuelve el usuario activo dueño del número o null. */
+    public function identificarRemitente(string $numeroWhatsApp): ?User
     {
-        $telefono = Telefono::normalizar($telefono);
+        $buscado = self::normalizarNumero($numeroWhatsApp);
 
-        // Meta puede reenviar el mismo webhook: cada mensaje se procesa una sola vez.
-        if ($waMessageId && WhatsappMensaje::where('wa_message_id', $waMessageId)->exists()) {
+        if ($buscado === null) {
             return null;
         }
 
-        $usuario = $this->identificar($telefono);
-
-        $entrante = WhatsappMensaje::create([
-            'telefono' => $telefono,
-            'user_id' => $usuario?->id,
-            'direccion' => WhatsappMensaje::ENTRANTE,
-            'wa_message_id' => $waMessageId,
-            'tipo' => $tipo,
-            'contenido' => $tipo === 'text' ? Str::limit($texto, 2000) : "[{$tipo}]",
-        ]);
-
-        $respuesta = match (true) {
-            $usuario === null => $this->respuestaNoRegistrado(),
-            $tipo !== 'text' => 'Por ahora solo puedo leer mensajes de texto. Escribe tu consulta o escribe *ayuda* para ver ejemplos.',
-            default => $this->atender($usuario, $telefono, $texto, $entrante),
-        };
-
-        $this->cliente->simular(! $enviar)->enviarTexto($telefono, $respuesta, $usuario?->id);
-
-        return $respuesta;
-    }
-
-    /** Identifica al usuario por su número de WhatsApp registrado en SIGEDI (requisito de HU18 y HU20). */
-    public function identificar(string $telefono): ?User
-    {
-        return User::with('role')
+        return User::query()
+            ->with('role')
             ->where('activo', true)
             ->whereNotNull('whatsapp')
             ->get()
-            ->first(fn (User $u) => Telefono::iguales($u->whatsapp, $telefono));
+            ->first(fn (User $u) => self::normalizarNumero($u->whatsapp) === $buscado);
     }
 
-    private function atender(User $usuario, string $telefono, string $texto, WhatsappMensaje $entrante): string
+    /** Texto de la respuesta (atajo de procesar()). */
+    public function responder(string $numeroWhatsApp, ?string $texto): string
     {
-        // Se indica el paso inicial explícitamente: al crear el registro, Eloquent no carga los valores
-        // por defecto de la base de datos y «paso» quedaría en null.
-        $conversacion = WhatsappConversacion::firstOrCreate(
-            ['telefono' => $telefono],
-            ['user_id' => $usuario->id, 'paso' => WhatsappConversacion::INICIO],
-        );
-        $conversacion->paso ??= WhatsappConversacion::INICIO;
-
-        if ($conversacion->paso !== WhatsappConversacion::INICIO && $conversacion->vencida()) {
-            $conversacion->reiniciar();
-        }
-
-        $datos = $this->interprete->interpretar($texto, $conversacion->paso);
-        $entrante->update(['intencion' => $datos['intencion'], 'interprete' => $datos['interprete']]);
-
-        // Las acciones del asistente quedan en la bitácora con el usuario que escribió (HU13).
-        Auth::setUser($usuario);
-
-        try {
-            return match ($conversacion->paso) {
-                WhatsappConversacion::CONFIRMAR_REPORTE => $this->pasoConfirmar($usuario, $conversacion, $datos),
-                WhatsappConversacion::ESPERAR_DISPOSITIVO => $this->pasoDispositivo($conversacion, $datos, $texto),
-                WhatsappConversacion::ESPERAR_DESCRIPCION => $this->pasoDescripcion($conversacion, $datos, $texto),
-                default => $this->segunIntencion($usuario, $conversacion, $datos),
-            };
-        } finally {
-            Auth::forgetUser();
-        }
+        return $this->procesar($numeroWhatsApp, $texto)['respuesta'];
     }
 
-    // ------------------------------------------------------------------ intenciones
-
-    private function segunIntencion(User $usuario, WhatsappConversacion $conversacion, array $datos): string
+    /**
+     * @return array{respuesta:string, intencion:string, interprete:string, usuario:?User}
+     */
+    public function procesar(string $numeroWhatsApp, ?string $texto): array
     {
-        return match ($datos['intencion']) {
-            'consultar_dispositivo' => $this->consultarDispositivo($datos['codigo_dispositivo'], $datos['codigo_mencionado']),
-            'consultar_incidencia' => $this->consultarIncidencia($usuario, $datos['codigo_incidencia']),
+        $usuario = $this->identificarRemitente($numeroWhatsApp);
+
+        if (! $usuario) {
+            // Se registra el intento sin guardar el número completo.
+            Log::notice('Asistente WhatsApp: número no autorizado.', ['numero' => '***'.substr($numeroWhatsApp, -3)]);
+
+            return $this->resultado(self::MENSAJE_RESTRINGIDO, 'no_autorizado');
+        }
+
+        if ($texto === null || trim($texto) === '') {
+            return $this->resultado(self::MENSAJE_SOLO_TEXTO, 'no_texto', usuario: $usuario);
+        }
+
+        $texto = mb_substr(trim($texto), 0, self::LIMITE_MENSAJE);
+        $conversacion = WhatsappConversacion::vigente((string) self::normalizarNumero($numeroWhatsApp), $usuario->id);
+
+        return $conversacion->estado === WhatsappConversacion::INICIO
+            ? $this->atender($usuario, $conversacion, $texto)
+            : $this->continuarReporte($usuario, $conversacion, $texto);
+    }
+
+    // ------------------------------------------------------------------ Mensaje nuevo (estado «inicio»)
+
+    private function atender(User $usuario, WhatsappConversacion $conversacion, string $texto): array
+    {
+        $r = $this->interprete->interpretar($texto);
+        $intencion = $r['intencion'];
+
+        $respuesta = match ($intencion) {
+            'saludo' => $this->saludo($usuario),
+            'ayuda' => $this->ayuda(),
+            'consultar_dispositivo' => $this->consultarDispositivo($r['dispositivo'], $r['mencionado']),
+            'consultar_incidencia' => $this->consultarIncidencia($usuario, $r['incidencia']),
             'mis_incidencias' => $this->misIncidencias($usuario),
-            'reportar_incidencia' => $this->iniciarReporte($conversacion, $datos),
-            'saludo', 'ayuda' => $this->ayuda($usuario),
-            default => "No entendí tu mensaje.\n\n".$this->ejemplos(),
+            'reportar_incidencia' => $this->iniciarReporte($conversacion, $r),
+            'confirmar', 'cancelar' => "No tengo ningún reporte en curso. Para reportar una falla escribe, por ejemplo: «la impresora DIS-0012 no imprime».",
+            default => $this->noEntendido(),
         };
+
+        if ($intencion === 'confirmar' || $intencion === 'cancelar') {
+            $intencion = 'desconocida';
+        }
+
+        return $this->resultado($respuesta, $intencion, $r['interprete'], $usuario);
     }
 
-    /** HU18: estado real de un dispositivo registrado. */
-    private function consultarDispositivo(?string $codigo, ?string $mencionado): string
+    private function saludo(User $usuario): string
     {
-        if ($codigo === null) {
-            return $mencionado
-                ? "No encontré un dispositivo con el código *{$mencionado}*. Revisa el código patrimonial en la etiqueta del equipo."
-                : 'Indica el código patrimonial del equipo. Ejemplo: *estado de PC-LAB1-05*';
-        }
+        $nombre = strtok(trim($usuario->name), ' ');
 
-        $d = Dispositivo::with('ubicacion')->where('codigo_patrimonial', $codigo)->first();
-
-        if ($d === null) {
-            return "No encontré un dispositivo con el código *{$codigo}*.";
-        }
-        $abiertas = $d->incidencias()->where('estado', '!=', 'cerrada')->count();
-        $modelo = trim(($d->marca ?? '').' '.($d->modelo ?? ''));
-
-        return implode("\n", array_filter([
-            "*{$d->codigo_patrimonial}* — {$d->tipo}".($modelo !== '' ? " {$modelo}" : ''),
-            'Ubicación: '.($d->ubicacion?->nombre ?? 'sin ubicación registrada'),
-            "Estado: *{$d->etiquetaEstado()}*",
-            'Incidencias abiertas: '.$abiertas,
-        ]));
+        return "Hola, {$nombre} 👋 Soy el asistente virtual de SIGEDI del área de Cómputo/TI de la I.E. INA 54.\n\n".$this->ejemplos();
     }
 
-    /** HU18: estado de una incidencia. El usuario solicitante solo consulta las suyas (HU16). */
+    private function ayuda(): string
+    {
+        return "Puedo ayudarte con lo siguiente:\n\n".$this->ejemplos();
+    }
+
+    private function noEntendido(): string
+    {
+        return "No entendí tu mensaje 😅\n\n".$this->ejemplos();
+    }
+
+    private function ejemplos(): string
+    {
+        return "• Consultar un equipo: «estado de DIS-0012»\n"
+            ."• Consultar una incidencia: «INC-2026-001»\n"
+            ."• Ver tus incidencias abiertas: «mis incidencias»\n"
+            ."• Reportar una falla: «la impresora DIS-0012 no imprime»\n\n"
+            .'El código DIS-NNNN está en la etiqueta del equipo; si no lo tiene a la vista, pídelo al área de Cómputo.';
+    }
+
+    // ------------------------------------------------------------------ HU18: consultas
+
+    private function consultarDispositivo(?Dispositivo $dispositivo, ?string $mencionado): string
+    {
+        if ($dispositivo) {
+            $abiertas = $dispositivo->incidencias()->where('estado', '!=', 'cerrada')->count();
+            $descripcion = $dispositivo->descripcionCorta();
+
+            return "🖥️ *{$dispositivo->etiqueta()}*\n"
+                .'Equipo: '.($descripcion !== '' ? $descripcion : '—')."\n"
+                .'Ubicación: '.($dispositivo->ubicacion?->nombre ?? 'Sin ubicación')."\n"
+                ."Estado: {$dispositivo->etiquetaEstado()}\n"
+                .'Incidencias abiertas: '.$abiertas;
+        }
+
+        if ($mencionado) {
+            return "No encontré ningún equipo con el código «{$mencionado}» en SIGEDI. "
+                .'Revisa el código (por ejemplo, DIS-0012) e inténtalo de nuevo.';
+        }
+
+        return 'Indícame el código del equipo, por ejemplo: «estado de DIS-0012».';
+    }
+
     private function consultarIncidencia(User $usuario, ?string $codigo): string
     {
-        if ($codigo === null) {
-            return 'Indica el código de la incidencia. Ejemplo: *INC-'.now()->year.'-001*';
+        if (! $codigo) {
+            return 'Indícame el número de la incidencia, por ejemplo: «INC-2026-001».';
         }
 
-        $i = Incidencia::with(['dispositivo', 'tecnico'])->where('codigo', $codigo)->first();
+        $incidencia = Incidencia::with(['dispositivo', 'tecnico'])->where('codigo', $codigo)->first();
 
-        if ($i === null) {
-            return "No encontré la incidencia *{$codigo}*. Verifica el código que recibiste al reportarla.";
+        if (! $incidencia) {
+            return "No encontré la incidencia {$codigo} en SIGEDI. Revisa el número e inténtalo de nuevo.";
         }
 
-        if ($usuario->tieneRol(Role::USUARIO) && (int) $i->solicitante_id !== (int) $usuario->id) {
+        // Mismos permisos que la versión web (RNF01): el solicitante solo ve lo que él registró.
+        if ($usuario->tieneRol(Role::USUARIO) && (int) $incidencia->solicitante_id !== (int) $usuario->id) {
             return 'Solo puedes consultar las incidencias que registraste.';
         }
 
-        return implode("\n", array_filter([
-            "*{$i->codigo}* — {$i->dispositivo->codigo_patrimonial} ({$i->dispositivo->tipo})",
-            "Estado: *{$i->etiquetaEstado()}* · Prioridad: {$i->etiquetaPrioridad()}",
-            'Técnico: '.($i->tecnico?->name ?? 'aún sin asignar'),
-            'Registrada: '.$i->created_at->format('d/m/Y H:i'),
-            $i->solucion && in_array($i->estado, ['resuelta', 'cerrada'], true) ? 'Solución: '.Str::limit($i->solucion, 300) : null,
-        ]));
+        $texto = "🎫 *{$incidencia->codigo}*\n"
+            ."Estado: {$incidencia->etiquetaEstado()}\n"
+            ."Prioridad: {$incidencia->etiquetaPrioridad()}\n"
+            .'Equipo: '.($incidencia->dispositivo?->etiqueta() ?? '—')."\n"
+            .'Técnico: '.($incidencia->tecnico?->name ?? 'Sin asignar')."\n"
+            .'Registrada: '.$incidencia->created_at?->format('d/m/Y H:i');
+
+        if (in_array($incidencia->estado, ['resuelta', 'cerrada'], true) && filled($incidencia->solucion)) {
+            $texto .= "\nSolución: ".mb_strimwidth((string) $incidencia->solucion, 0, 300, '…');
+        }
+
+        return $texto;
     }
 
-    /** HU18: últimas incidencias del usuario (las que reportó o, si es técnico, las asignadas). */
     private function misIncidencias(User $usuario): string
     {
-        $esTecnico = $usuario->tieneRol(Role::TECNICO);
+        $consulta = Incidencia::query()->with('dispositivo')->where('estado', '!=', 'cerrada');
 
-        $incidencias = Incidencia::with('dispositivo')
-            ->where($esTecnico ? 'tecnico_id' : 'solicitante_id', $usuario->id)
-            ->where('estado', '!=', 'cerrada')
-            ->ordenPrioridad()
-            ->limit(5)
-            ->get();
+        // El técnico ve las que tiene asignadas; los demás, las que ellos reportaron.
+        $usuario->tieneRol(Role::TECNICO)
+            ? $consulta->where('tecnico_id', $usuario->id)
+            : $consulta->where('solicitante_id', $usuario->id);
 
-        if ($incidencias->isEmpty()) {
-            return $esTecnico ? 'No tienes incidencias abiertas asignadas.' : 'No tienes incidencias abiertas.';
+        $total = (clone $consulta)->count();
+
+        if ($total === 0) {
+            return $usuario->tieneRol(Role::TECNICO)
+                ? 'No tienes incidencias abiertas asignadas. 👍'
+                : 'No tienes incidencias abiertas. 👍';
         }
 
-        $lineas = $incidencias->map(fn (Incidencia $i) => "• *{$i->codigo}* — {$i->dispositivo->codigo_patrimonial}: {$i->etiquetaEstado()} ({$i->etiquetaPrioridad()})");
-
-        return ($esTecnico ? "Incidencias abiertas asignadas a ti:\n" : "Tus incidencias abiertas:\n")
-            .$lineas->implode("\n")
-            ."\n\nEscribe el código para ver el detalle.";
-    }
-
-    // ------------------------------------------------------------------ HU20: reporte
-
-    private function iniciarReporte(WhatsappConversacion $conversacion, array $datos): string
-    {
-        $descripcion = $datos['descripcion'];
-        $categoria = $datos['categoria'] ?? 'Otro';
-
-        if ($datos['codigo_dispositivo'] === null) {
-            $conversacion->avanzar(WhatsappConversacion::ESPERAR_DISPOSITIVO, compact('descripcion', 'categoria'));
-
-            $aviso = $datos['codigo_mencionado'] ? "No encontré el código *{$datos['codigo_mencionado']}*. " : '';
-
-            return $aviso.'¿Cuál es el código patrimonial del equipo con la falla? Lo encuentras en la etiqueta del equipo. (Escribe *cancelar* para salir)';
-        }
-
-        return $this->conDispositivo($conversacion, $datos['codigo_dispositivo'], $descripcion, $categoria);
-    }
-
-    private function pasoDispositivo(WhatsappConversacion $conversacion, array $datos, string $texto): string
-    {
-        if ($datos['intencion'] === 'cancelar') {
-            $conversacion->reiniciar();
-
-            return 'Reporte cancelado.';
-        }
-
-        if ($datos['codigo_dispositivo'] === null) {
-            $mencionado = $datos['codigo_mencionado'];
-
-            return ($mencionado ? "No encontré el código *{$mencionado}*. " : '')
-                .'Escribe el código patrimonial del equipo (por ejemplo *PC-LAB1-05*) o *cancelar* para salir.';
-        }
-
-        return $this->conDispositivo(
-            $conversacion,
-            $datos['codigo_dispositivo'],
-            $conversacion->dato('descripcion'),
-            $conversacion->dato('categoria', 'Otro'),
+        $incidencias = $consulta->ordenPrioridad()->limit(5)->get();
+        $primera = $incidencias->first();
+        $lineas = $incidencias->map(
+            fn (Incidencia $i) => "• {$i->codigo} · {$i->etiquetaPrioridad()} · {$i->etiquetaEstado()}"
+                .($i->dispositivo ? " · {$i->dispositivo->codigo}" : '')
         );
+
+        $titulo = $usuario->tieneRol(Role::TECNICO) ? 'Incidencias abiertas asignadas a ti' : 'Tus incidencias abiertas';
+        $texto = "📋 {$titulo} ({$total}):\n".$lineas->implode("\n");
+
+        if ($total > 5) {
+            $texto .= "\nY ".($total - 5).' más en el sistema web.';
+        }
+
+        return $texto."\n\nEscribe el código de una incidencia (por ejemplo, {$primera->codigo}) para ver su detalle.";
     }
 
-    private function pasoDescripcion(WhatsappConversacion $conversacion, array $datos, string $texto): string
+    // ------------------------------------------------------------------ HU20: reporte con confirmación
+
+    /** @param array<string,mixed> $r Resultado de Interprete::interpretar() */
+    private function iniciarReporte(WhatsappConversacion $conversacion, array $r): string
     {
-        if ($datos['intencion'] === 'cancelar') {
-            $conversacion->reiniciar();
+        $descripcion = $r['descripcion'];
+        $datos = [
+            'descripcion' => $descripcion,
+            'categoria' => $r['categoria'] ?? 'Otro',
+        ];
 
-            return 'Reporte cancelado.';
+        /** @var Dispositivo|null $dispositivo */
+        $dispositivo = $r['dispositivo'];
+
+        if ($dispositivo?->estado === 'de_baja') {
+            return "El equipo {$dispositivo->etiqueta()} está dado de baja y no admite reportes. "
+                .'Si es otro equipo, escribe de nuevo el reporte con su código.';
         }
 
-        $categoria = $conversacion->dato('categoria');
-        if ($categoria === null || $categoria === 'Otro') {
-            $categoria = $datos['categoria'] ?? $this->interprete->porReglas('falla '.$texto)['categoria'];
+        if ($dispositivo) {
+            $datos['dispositivo_id'] = $dispositivo->id;
+
+            return $this->siguientePasoDelReporte($conversacion, $datos);
         }
 
-        return $this->conDispositivo($conversacion, $conversacion->dato('codigo'), trim($texto), $categoria);
+        $conversacion->avanzar(WhatsappConversacion::ESPERAR_DISPOSITIVO, $datos);
+
+        return $r['mencionado']
+            ? $this->noEncontradoPidoCodigo($r['mencionado'])
+            : "Con gusto te ayudo a reportarlo. ¿Cuál es el código del equipo? (por ejemplo, DIS-0012)\n"
+                .'Si quieres anular el reporte, escribe CANCELAR.';
     }
 
-    /** Valida el dispositivo y la descripción, y pide confirmación antes de registrar (criterio de HU20). */
-    private function conDispositivo(WhatsappConversacion $conversacion, string $codigo, ?string $descripcion, string $categoria): string
+    /** Estados siguientes: si ya hay equipo, pide la descripción o pasa a confirmar. */
+    private function siguientePasoDelReporte(WhatsappConversacion $conversacion, array $datos): string
     {
-        $dispositivo = Dispositivo::with('ubicacion')->where('codigo_patrimonial', $codigo)->first();
+        $datos = array_merge($conversacion->datos ?? [], $datos);
 
-        if ($dispositivo === null) {
-            $conversacion->avanzar(WhatsappConversacion::ESPERAR_DISPOSITIVO, compact('descripcion', 'categoria'));
+        if (mb_strlen((string) ($datos['descripcion'] ?? '')) < self::MINIMO_DESCRIPCION) {
+            $conversacion->avanzar(WhatsappConversacion::ESPERAR_DESCRIPCION, $datos);
 
-            return "No encontré el código *{$codigo}*. Escribe el código patrimonial del equipo o *cancelar* para salir.";
+            return 'Cuéntame qué le pasa al equipo (mínimo 10 caracteres). Por ejemplo: «no enciende desde esta mañana».';
         }
 
-        if ($dispositivo->estado === 'de_baja') {
+        $conversacion->avanzar(WhatsappConversacion::CONFIRMAR_REPORTE, $datos);
+
+        return $this->mensajeDeConfirmacion($datos);
+    }
+
+    private function mensajeDeConfirmacion(array $datos): string
+    {
+        $dispositivo = Dispositivo::with('ubicacion')->find($datos['dispositivo_id'] ?? 0);
+
+        return "Voy a registrar este reporte:\n"
+            .'🖥️ Equipo: '.($dispositivo?->etiqueta() ?? '—').($dispositivo ? ' ('.$dispositivo->descripcionCorta().')' : '')."\n"
+            .'📍 Ubicación: '.($dispositivo?->ubicacion?->nombre ?? 'Sin ubicación')."\n"
+            .'🏷️ Categoría: '.($datos['categoria'] ?? 'Otro')."\n"
+            .'📝 Falla: '.($datos['descripcion'] ?? '')."\n\n"
+            .'¿Lo registro? Responde *SÍ* para confirmar o *NO* para cancelar.';
+    }
+
+    private function noEncontradoPidoCodigo(string $mencionado): string
+    {
+        return "No encontré ningún equipo con el código «{$mencionado}». "
+            ."Revisa el código (por ejemplo, DIS-0012) y envíalo de nuevo, o escribe CANCELAR.";
+    }
+
+    private function continuarReporte(User $usuario, WhatsappConversacion $conversacion, string $texto): array
+    {
+        $plano = Interprete::plano($texto);
+        $estadoPrevio = $conversacion->estado;
+
+        if (in_array($plano, Interprete::CANCELAR, true)) {
             $conversacion->reiniciar();
 
-            return "El equipo *{$dispositivo->codigo_patrimonial}* está dado de baja y no admite reportes. Comunícate con el área de Cómputo.";
+            return $this->resultado('Reporte cancelado. No se registró ninguna incidencia. Cuando quieras, vuelve a escribirme.', 'cancelar', usuario: $usuario);
         }
 
-        // La descripción debe explicar la falla: no cuenta el código del equipo (p. ej. «falla IMP-DIR-01»).
-        $sinCodigo = trim(str_ireplace($dispositivo->codigo_patrimonial, '', (string) $descripcion));
+        $respuesta = match ($conversacion->estado) {
+            WhatsappConversacion::ESPERAR_DISPOSITIVO => $this->recibirDispositivo($conversacion, $texto),
+            WhatsappConversacion::ESPERAR_DESCRIPCION => $this->recibirDescripcion($conversacion, $texto),
+            WhatsappConversacion::CONFIRMAR_REPORTE => $this->recibirConfirmacion($usuario, $conversacion, $plano),
+            default => $this->noEntendido(),
+        };
 
-        if (mb_strlen($sinCodigo) < self::MIN_DESCRIPCION) {
-            $conversacion->avanzar(WhatsappConversacion::ESPERAR_DESCRIPCION, ['codigo' => $codigo, 'categoria' => $categoria]);
+        // «confirmar» = el reporte quedó registrado; mientras tanto el mensaje sigue siendo parte de «reportar_incidencia».
+        $intencion = $estadoPrevio === WhatsappConversacion::CONFIRMAR_REPORTE && $conversacion->estado === WhatsappConversacion::INICIO
+            ? 'confirmar'
+            : 'reportar_incidencia';
 
-            return "Describe brevemente la falla de *{$dispositivo->codigo_patrimonial}* (qué ocurre y desde cuándo).";
+        return $this->resultado($respuesta, $intencion, 'reglas', $usuario);
+    }
+
+    private function recibirDispositivo(WhatsappConversacion $conversacion, string $texto): string
+    {
+        [$dispositivo, $mencionado] = $this->interprete->localizarDispositivo($texto);
+
+        if ($dispositivo?->estado === 'de_baja') {
+            return "El equipo {$dispositivo->etiqueta()} está dado de baja y no admite reportes. Envía el código de otro equipo o escribe CANCELAR.";
         }
 
-        $conversacion->avanzar(WhatsappConversacion::CONFIRMAR_REPORTE, [
-            'codigo' => $dispositivo->codigo_patrimonial,
-            'descripcion' => Str::limit(trim($descripcion), 1000),
-            'categoria' => $categoria,
+        if ($dispositivo) {
+            return $this->siguientePasoDelReporte($conversacion, ['dispositivo_id' => $dispositivo->id]);
+        }
+
+        return $mencionado
+            ? $this->noEncontradoPidoCodigo($mencionado)
+            : "Necesito el código del equipo con la falla (por ejemplo, DIS-0012). Si quieres anular el reporte, escribe CANCELAR.";
+    }
+
+    private function recibirDescripcion(WhatsappConversacion $conversacion, string $texto): string
+    {
+        $descripcion = Interprete::limpiarDescripcion($texto) ?? '';
+
+        if (mb_strlen($descripcion) < self::MINIMO_DESCRIPCION) {
+            return 'Cuéntame con un poco más de detalle qué le pasa al equipo (mínimo 10 caracteres), o escribe CANCELAR.';
+        }
+
+        return $this->siguientePasoDelReporte($conversacion, [
+            'descripcion' => $descripcion,
+            'categoria' => Interprete::reglas($texto)['categoria'],
         ]);
-
-        return implode("\n", [
-            'Vas a reportar esta falla:',
-            "Equipo: *{$dispositivo->codigo_patrimonial}* — {$dispositivo->tipo}".($dispositivo->ubicacion ? " ({$dispositivo->ubicacion->nombre})" : ''),
-            "Categoría: {$categoria}",
-            'Falla: «'.Str::limit(trim($descripcion), 300).'»',
-            '',
-            'Responde *SÍ* para registrarla o *NO* para cancelar.',
-        ]);
     }
 
-    private function pasoConfirmar(User $usuario, WhatsappConversacion $conversacion, array $datos): string
+    private function recibirConfirmacion(User $usuario, WhatsappConversacion $conversacion, string $plano): string
     {
-        if ($datos['intencion'] === 'cancelar') {
+        if (! in_array($plano, Interprete::CONFIRMAR, true)) {
+            return "Responde *SÍ* para registrar el reporte o *NO* para cancelarlo.\n\n".$this->mensajeDeConfirmacion($conversacion->datos ?? []);
+        }
+
+        $datos = $conversacion->datos ?? [];
+        $dispositivo = Dispositivo::find($datos['dispositivo_id'] ?? 0);
+
+        if (! $dispositivo || $dispositivo->estado === 'de_baja') {
             $conversacion->reiniciar();
 
-            return 'Reporte cancelado. No se registró ninguna incidencia.';
+            return 'No pude registrar el reporte porque el equipo ya no está disponible. Vuelve a escribirme con el código de otro equipo.';
         }
 
-        if ($datos['intencion'] !== 'confirmar') {
-            return 'Responde *SÍ* para registrar la incidencia o *NO* para cancelar.';
-        }
-
-        $dispositivo = Dispositivo::where('codigo_patrimonial', $conversacion->dato('codigo'))->first();
-
-        if ($dispositivo === null || $dispositivo->estado === 'de_baja') {
-            $conversacion->reiniciar();
-
-            return 'El equipo ya no está disponible para reportes. Inicia un nuevo reporte, por favor.';
-        }
-
-        // Impacto y urgencia medios por defecto: el técnico puede reclasificar la incidencia (HU10).
-        $incidencia = Incidencia::create([
+        $incidencia = $this->comoUsuario($usuario, fn () => Incidencia::create([
             'codigo' => Incidencia::generarCodigo(),
             'dispositivo_id' => $dispositivo->id,
             'solicitante_id' => $usuario->id,
-            'categoria' => in_array($conversacion->dato('categoria'), Incidencia::CATEGORIAS, true) ? $conversacion->dato('categoria') : 'Otro',
-            'descripcion' => $conversacion->dato('descripcion'),
+            'categoria' => in_array($datos['categoria'] ?? null, Incidencia::CATEGORIAS, true) ? $datos['categoria'] : 'Otro',
+            'descripcion' => mb_substr((string) $datos['descripcion'], 0, 2000),
             'impacto' => 'medio',
             'urgencia' => 'media',
             'prioridad' => Incidencia::calcularPrioridad('medio', 'media'),
             'estado' => 'registrada',
             'canal' => 'whatsapp',
-        ]);
+        ]));
 
         $conversacion->reiniciar();
 
-        return "Incidencia registrada correctamente.\nTu número de ticket es *{$incidencia->codigo}*.\n"
-            ."Guárdalo para consultar su avance: escribe *{$incidencia->codigo}* cuando quieras.";
+        return "✅ Listo, registré tu incidencia.\n"
+            ."Tu número de ticket es *{$incidencia->codigo}* (prioridad {$incidencia->etiquetaPrioridad()}).\n"
+            ."Un técnico la revisará. Para ver su avance escribe «{$incidencia->codigo}».";
     }
 
-    // ------------------------------------------------------------------ textos
-
-    private function ayuda(User $usuario): string
+    /**
+     * Ejecuta una acción como el usuario que escribió por WhatsApp, para que la bitácora (HU13)
+     * registre quién realizó la acción aunque el webhook no tenga sesión web.
+     */
+    private function comoUsuario(User $usuario, Closure $accion): mixed
     {
-        $nombre = Str::of($usuario->name)->before(' ')->toString();
+        $guardia = auth()->guard();
+        $anterior = $guardia->user();
+        $guardia->setUser($usuario);
 
-        return "Hola, {$nombre}. Soy el asistente de SIGEDI de la I.E. INA 54.\n\n".$this->ejemplos();
+        try {
+            return $accion();
+        } finally {
+            $anterior ? $guardia->setUser($anterior) : $guardia->forgetUser();
+        }
     }
 
-    private function ejemplos(): string
+    // ------------------------------------------------------------------ Utilidades
+
+    /** @return array{respuesta:string, intencion:string, interprete:string, usuario:?User} */
+    private function resultado(string $respuesta, string $intencion, string $interprete = 'reglas', ?User $usuario = null): array
     {
-        return implode("\n", [
-            'Puedes escribirme, por ejemplo:',
-            '• *estado de PC-LAB1-05* — estado de un equipo',
-            '• *INC-'.now()->year.'-001* — avance de una incidencia',
-            '• *mis incidencias* — tus incidencias abiertas',
-            '• *la impresora IMP-DIR-01 no imprime* — reportar una falla',
-        ]);
+        return ['respuesta' => $respuesta, 'intencion' => $intencion, 'interprete' => $interprete, 'usuario' => $usuario];
     }
 
-    private function respuestaNoRegistrado(): string
+    /**
+     * Compara números sin importar el formato: "+51 987 654 321", "987654321"
+     * y "51987654321" se consideran el mismo número (últimos 9 dígitos).
+     */
+    public static function normalizarNumero(?string $numero): ?string
     {
-        return 'Este número no está registrado en SIGEDI. Solicita al área de Cómputo de la I.E. INA 54 que registre tu número de WhatsApp.';
+        $digitos = preg_replace('/\D+/', '', (string) $numero);
+
+        return strlen($digitos) >= 9 ? substr($digitos, -9) : null;
     }
 }

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Services\WhatsApp\AsistenteWhatsApp;
+use App\Support\Telefono;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +37,11 @@ class WebhookWhatsAppController extends Controller
                 foreach ((array) ($cambio['value']['messages'] ?? []) as $mensaje) {
                     try {
                         $tipo = (string) ($mensaje['type'] ?? 'text');
+
+                        Log::info('WhatsApp: mensaje recibido', [
+                            'telefono' => Telefono::enmascarar((string) ($mensaje['from'] ?? '')),
+                            'tipo' => $tipo,
+                        ]);
 
                         $asistente->procesar(
                             telefono: (string) ($mensaje['from'] ?? ''),

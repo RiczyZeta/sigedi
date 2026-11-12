@@ -51,6 +51,7 @@ class FichaDispositivoTest extends TestCase
 
         $this->actingAs($tecnico)->get(route('dispositivos.show', $dispositivo))
             ->assertOk()
+            ->assertSee('DIS-0001')
             ->assertSee('PC-LAB1-05')
             ->assertSee('Lenovo ThinkCentre M70')
             ->assertSee('SN-7788')
@@ -90,7 +91,7 @@ class FichaDispositivoTest extends TestCase
 
         $this->actingAs($tecnico)->get(route('dispositivos.show', $dispositivo))
             ->assertOk()
-            ->assertSeeInOrder(['Mantenimiento RECIENTE', 'Se registró el dispositivo PC-001', 'Mantenimiento ANTIGUO']);
+            ->assertSeeInOrder(['Mantenimiento RECIENTE', 'Se registró el dispositivo DIS-0001', 'Mantenimiento ANTIGUO']);
     }
 
     public function test_la_ficha_incluye_las_acciones_de_las_incidencias_del_dispositivo(): void

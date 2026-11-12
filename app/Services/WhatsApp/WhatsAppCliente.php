@@ -67,6 +67,17 @@ class WhatsAppCliente
             $registro->update($respuesta->successful()
                 ? ['estado_envio' => 'enviado', 'wa_message_id' => $respuesta->json('messages.0.id')]
                 : ['estado_envio' => 'error', 'error' => Str::limit($respuesta->body(), 500)]);
+
+            // ITIL 4 (monitoreo): un envío rechazado por Meta queda también en storage/logs/laravel.log.
+            if (! $respuesta->successful()) {
+                Log::warning('WhatsApp: Meta rechazó el envío', [
+                    'telefono' => Telefono::enmascarar($telefono),
+                    'status' => $respuesta->status(),
+                    'codigo' => $respuesta->json('error.code'),
+                    'mensaje' => $respuesta->json('error.message'),
+                    'detalle' => $respuesta->json('error.error_data.details'),
+                ]);
+            }
         } catch (Throwable $e) {
             Log::warning('WhatsApp: no se pudo enviar el mensaje', ['error' => $e->getMessage()]);
             $registro->update(['estado_envio' => 'error', 'error' => Str::limit($e->getMessage(), 500)]);

@@ -1,10 +1,21 @@
 {{-- Variables: $dispositivo (modelo o null), $ubicaciones, $responsables --}}
 <div class="row g-3">
     <div class="col-md-4">
-        <label for="codigo_patrimonial" class="form-label">Código patrimonial</label>
+        <label for="codigo" class="form-label">Código interno</label>
+        @if($dispositivo?->codigo)
+            <input type="text" id="codigo" class="form-control fw-semibold" value="{{ $dispositivo->codigo }}" readonly>
+            <div class="form-text">Lo asignó el sistema y no se puede cambiar.</div>
+        @else
+            <input type="text" id="codigo" class="form-control" value="Se asigna al guardar" disabled>
+            <div class="form-text">SIGEDI le dará el siguiente código DIS-NNNN.</div>
+        @endif
+    </div>
+
+    <div class="col-md-4">
+        <label for="codigo_patrimonial" class="form-label">Código patrimonial <span class="text-muted fw-normal">(opcional)</span></label>
         <input type="text" id="codigo_patrimonial" name="codigo_patrimonial"
-               value="{{ old('codigo_patrimonial', $dispositivo?->codigo_patrimonial) }}"
-               class="form-control @error('codigo_patrimonial') is-invalid @enderror" required>
+               value="{{ old('codigo_patrimonial', $dispositivo?->codigo_patrimonial) }}" maxlength="40"
+               class="form-control @error('codigo_patrimonial') is-invalid @enderror">
         @error('codigo_patrimonial')<div class="invalid-feedback">{{ $message }}</div>@enderror
     </div>
 

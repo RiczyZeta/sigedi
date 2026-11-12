@@ -21,9 +21,9 @@
                         <dt class="col-sm-4">Dispositivo</dt>
                         <dd class="col-sm-8">
                             @if(auth()->user()->puedeGestionarInventario())
-                                <a href="{{ route('dispositivos.show', $incidencia->dispositivo) }}" class="text-decoration-none">{{ $incidencia->dispositivo->codigo_patrimonial }}</a>
+                                <a href="{{ route('dispositivos.show', $incidencia->dispositivo) }}" class="text-decoration-none">{{ $incidencia->dispositivo->etiqueta() }}</a>
                             @else
-                                {{ $incidencia->dispositivo->codigo_patrimonial }}
+                                {{ $incidencia->dispositivo->etiqueta() }}
                             @endif
                             — {{ $incidencia->dispositivo->tipo }}
                             @if($incidencia->dispositivo->ubicacion)

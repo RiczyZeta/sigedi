@@ -9,159 +9,175 @@ use App\Models\Role;
 use App\Models\Ubicacion;
 use App\Models\User;
 use App\Models\WhatsappConversacion;
+use App\Services\WhatsApp\AsistenteWhatsApp;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Tests\Concerns\CreaUsuarios;
-use Tests\Concerns\SimulaWhatsApp;
 use Tests\TestCase;
 
-/** HU20 - Reporte de incidencias por WhatsApp con número de ticket (Sprint 5). */
+/** HU20 - Reporte de incidencias por WhatsApp con confirmación y número de ticket. */
 class ReporteWhatsAppTest extends TestCase
 {
-    use RefreshDatabase, CreaUsuarios, SimulaWhatsApp;
+    use RefreshDatabase, CreaUsuarios;
 
-    private const NUMERO = '51987654321';
+    private AsistenteWhatsApp $asistente;
 
     private User $docente;
+
+    private Dispositivo $impresora;
 
     protected function setUp(): void
     {
         parent::setUp();
-        $this->configurarWhatsApp();
-        $this->fingirApis();
-        $this->docente = $this->crearUsuario(Role::USUARIO, ['whatsapp' => '+'.self::NUMERO]);
-    }
 
-    private function impresora(string $estado = 'operativo'): Dispositivo
-    {
-        return Dispositivo::create([
-            'codigo_patrimonial' => 'IMP-DIR-01',
-            'tipo' => 'Impresora',
-            'estado' => $estado,
-            'ubicacion_id' => Ubicacion::firstOrCreate(['nombre' => 'Dirección'])->id,
+        config(['services.gemini' => ['key' => null, 'model' => 'gemini-prueba']]);
+        Http::preventStrayRequests();
+
+        $this->asistente = app(AsistenteWhatsApp::class);
+        $this->docente = $this->crearUsuario(Role::USUARIO, ['name' => 'Rosa Pérez', 'whatsapp' => '987654321']);
+        $this->impresora = Dispositivo::registrar([
+            'tipo' => 'Impresora', 'marca' => 'Epson', 'modelo' => 'L3250', 'estado' => 'operativo',
+            'ubicacion_id' => Ubicacion::create(['nombre' => 'Laboratorio 1'])->id,
         ]);
     }
 
-    public function test_el_asistente_confirma_el_dispositivo_antes_de_registrar(): void
+    private function escribir(string $texto): string
     {
-        $this->impresora();
-
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime, sale la hoja en blanco')->assertOk();
-
-        $respuesta = $this->ultimaRespuesta();
-        $this->assertStringContainsString('IMP-DIR-01', $respuesta);
-        $this->assertStringContainsString('Dirección', $respuesta);
-        $this->assertStringContainsString('Responde *SÍ*', $respuesta);
-        $this->assertSame(0, Incidencia::count());
-        $this->assertSame(WhatsappConversacion::CONFIRMAR_REPORTE, WhatsappConversacion::first()->paso);
+        return $this->asistente->responder('51987654321', $texto);
     }
 
-    public function test_al_confirmar_se_crea_la_incidencia_con_canal_whatsapp_y_se_devuelve_el_ticket(): void
+    private function codigoEsperado(): string
     {
-        $impresora = $this->impresora();
+        return 'INC-'.now()->year.'-001';
+    }
 
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime, sale la hoja en blanco');
-        $this->escribir(self::NUMERO, 'Sí');
+    public function test_el_reporte_con_equipo_y_descripcion_pide_confirmacion_antes_de_registrar(): void
+    {
+        $respuesta = $this->escribir('la impresora DIS-0001 no imprime nada desde ayer');
+
+        $this->assertStringContainsString('Voy a registrar este reporte', $respuesta);
+        $this->assertStringContainsString('DIS-0001', $respuesta);
+        $this->assertStringContainsString('Laboratorio 1', $respuesta);
+        $this->assertStringContainsString('Impresión', $respuesta);
+        $this->assertStringContainsString('la impresora no imprime nada desde ayer', $respuesta);
+        $this->assertStringContainsString('Responde *SÍ*', $respuesta);
+
+        $this->assertSame(0, Incidencia::count());
+        $this->assertSame(WhatsappConversacion::CONFIRMAR_REPORTE, WhatsappConversacion::firstOrFail()->estado);
+    }
+
+    public function test_al_confirmar_con_si_se_crea_la_incidencia_por_whatsapp_y_se_entrega_el_ticket(): void
+    {
+        $this->escribir('la impresora DIS-0001 no imprime nada desde ayer');
+        $respuesta = $this->escribir('Sí');
+
+        $this->assertStringContainsString($this->codigoEsperado(), $respuesta);
 
         $incidencia = Incidencia::firstOrFail();
+        $this->assertSame($this->codigoEsperado(), $incidencia->codigo);
         $this->assertSame('whatsapp', $incidencia->canal);
-        $this->assertSame('registrada', $incidencia->estado);
         $this->assertSame($this->docente->id, $incidencia->solicitante_id);
-        $this->assertSame($impresora->id, $incidencia->dispositivo_id);
+        $this->assertSame($this->impresora->id, $incidencia->dispositivo_id);
         $this->assertSame('Impresión', $incidencia->categoria);
-        $this->assertStringContainsString('sale la hoja en blanco', $incidencia->descripcion);
-        $this->assertStringContainsString('*'.$incidencia->codigo.'*', $this->ultimaRespuesta());
-        $this->assertSame(WhatsappConversacion::INICIO, WhatsappConversacion::first()->paso);
+        $this->assertSame('medio', $incidencia->impacto);
+        $this->assertSame('media', $incidencia->urgencia);
+        $this->assertSame('media', $incidencia->prioridad);   // misma matriz ITIL 4 que la versión web
+        $this->assertSame('registrada', $incidencia->estado);
+        $this->assertSame(WhatsappConversacion::INICIO, WhatsappConversacion::firstOrFail()->estado);
     }
 
-    public function test_al_responder_no_se_cancela_el_reporte(): void
+    public function test_al_responder_no_se_cancela_el_reporte_sin_crear_la_incidencia(): void
     {
-        $this->impresora();
+        $this->escribir('la impresora DIS-0001 no imprime nada desde ayer');
+        $respuesta = $this->escribir('no');
 
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime, sale la hoja en blanco');
-        $this->escribir(self::NUMERO, 'no');
-
+        $this->assertStringContainsString('Reporte cancelado', $respuesta);
         $this->assertSame(0, Incidencia::count());
-        $this->assertStringContainsString('Reporte cancelado', $this->ultimaRespuesta());
+        $this->assertSame(WhatsappConversacion::INICIO, WhatsappConversacion::firstOrFail()->estado);
     }
 
-    public function test_si_falta_el_codigo_lo_pide_y_continua_el_reporte(): void
+    public function test_si_falta_el_codigo_del_equipo_lo_pide_y_continua_el_reporte(): void
     {
-        $this->impresora();
+        $this->assertStringContainsString('¿Cuál es el código del equipo?', $this->escribir('mi impresora no imprime desde ayer'));
+        $this->assertSame(WhatsappConversacion::ESPERAR_DISPOSITIVO, WhatsappConversacion::firstOrFail()->estado);
 
-        $this->escribir(self::NUMERO, 'La impresora de la dirección no imprime nada desde ayer');
-        $this->assertStringContainsString('código patrimonial', $this->ultimaRespuesta());
+        $respuesta = $this->escribir('DIS-0001');
 
-        $this->escribir(self::NUMERO, 'imp-dir-01');
-        $this->assertStringContainsString('Responde *SÍ*', $this->ultimaRespuesta());
-
-        $this->escribir(self::NUMERO, 'si');
-        $this->assertSame(1, Incidencia::where('canal', 'whatsapp')->count());
-    }
-
-    public function test_si_la_descripcion_es_muy_corta_la_pide(): void
-    {
-        $this->impresora();
-
-        $this->escribir(self::NUMERO, 'falla IMP-DIR-01');
-        $this->assertStringContainsString('Describe brevemente la falla', $this->ultimaRespuesta());
-
-        $this->escribir(self::NUMERO, 'Atasca el papel en cada impresión');
-        $this->assertStringContainsString('Responde *SÍ*', $this->ultimaRespuesta());
-
-        $this->escribir(self::NUMERO, 'ok');
-        $this->assertSame('Atasca el papel en cada impresión', Incidencia::firstOrFail()->descripcion);
-    }
-
-    public function test_no_se_reportan_equipos_dados_de_baja(): void
-    {
-        $this->impresora('de_baja');
-
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime nada');
-
-        $this->assertStringContainsString('dado de baja', $this->ultimaRespuesta());
+        $this->assertStringContainsString('Voy a registrar este reporte', $respuesta);   // conserva la descripción del primer mensaje
+        $this->assertStringContainsString('mi impresora no imprime desde ayer', $respuesta);
         $this->assertSame(0, Incidencia::count());
     }
 
-    public function test_un_codigo_inexistente_no_genera_la_incidencia(): void
+    public function test_si_la_descripcion_es_muy_corta_pide_que_explique_la_falla(): void
     {
-        $this->impresora();
+        $this->assertStringContainsString('mínimo 10 caracteres', $this->escribir('DIS-0001 falla'));
+        $this->assertSame(WhatsappConversacion::ESPERAR_DESCRIPCION, WhatsappConversacion::firstOrFail()->estado);
 
-        $this->escribir(self::NUMERO, 'La impresora IMP-XYZ-77 no imprime nada');
+        $this->assertStringContainsString('un poco más de detalle', $this->escribir('mal'));
 
-        $this->assertStringContainsString('No encontré el código *IMP-XYZ-77*', $this->ultimaRespuesta());
+        $respuesta = $this->escribir('el papel se atasca y sale en blanco');
+
+        $this->assertStringContainsString('Voy a registrar este reporte', $respuesta);
+        $this->assertStringContainsString('el papel se atasca y sale en blanco', $respuesta);
         $this->assertSame(0, Incidencia::count());
     }
 
-    public function test_la_incidencia_queda_en_la_bitacora_con_el_usuario_que_escribio(): void
+    public function test_un_equipo_dado_de_baja_no_admite_reportes(): void
     {
-        $this->impresora();
+        $baja = Dispositivo::registrar(['tipo' => 'Monitor', 'estado' => 'de_baja']);
 
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime, sale la hoja en blanco');
-        $this->escribir(self::NUMERO, 'sí');
+        $respuesta = $this->escribir($baja->codigo.' no enciende desde ayer');
+
+        $this->assertStringContainsString('dado de baja y no admite reportes', $respuesta);
+        $this->assertSame(0, Incidencia::count());
+        $this->assertSame(0, WhatsappConversacion::where('estado', '!=', WhatsappConversacion::INICIO)->count());
+    }
+
+    public function test_un_codigo_inexistente_no_crea_la_incidencia(): void
+    {
+        $respuesta = $this->escribir('la impresora DIS-0099 no imprime nada');
+
+        $this->assertStringContainsString('No encontré ningún equipo con el código «DIS-0099»', $respuesta);
+        $this->assertSame(WhatsappConversacion::ESPERAR_DISPOSITIVO, WhatsappConversacion::firstOrFail()->estado);
+
+        $this->escribir('cancelar');
+        $this->assertSame(0, Incidencia::count());
+    }
+
+    public function test_la_creacion_queda_en_la_bitacora_con_el_usuario_que_escribio(): void
+    {
+        $this->escribir('la impresora DIS-0001 no imprime nada desde ayer');
+        $this->escribir('sí');
 
         $registro = Bitacora::where('accion', 'registro_incidencia')->firstOrFail();
+
         $this->assertSame($this->docente->id, $registro->user_id);
-        $this->assertStringContainsString('canal whatsapp', $registro->descripcion);
+        $this->assertStringContainsString($this->codigoEsperado(), $registro->descripcion);
+        $this->assertStringContainsString('whatsapp', $registro->descripcion);
+        $this->assertSame($this->impresora->id, $registro->dispositivo_id);
+        $this->assertFalse(auth()->check(), 'El asistente no debe dejar una sesión abierta.');
     }
 
-    public function test_la_incidencia_aparece_en_el_sistema_web_del_solicitante(): void
+    public function test_la_incidencia_aparece_en_el_listado_del_sistema_web(): void
     {
-        $this->impresora();
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime, sale la hoja en blanco');
-        $this->escribir(self::NUMERO, 'sí');
-        $codigo = Incidencia::firstOrFail()->codigo;
+        $this->escribir('la impresora DIS-0001 no imprime nada desde ayer');
+        $this->escribir('sí');
 
-        $this->actingAs($this->docente)->get(route('incidencias.index'))->assertOk()->assertSee($codigo);
+        $this->actingAs($this->docente)
+            ->get(route('incidencias.index'))
+            ->assertOk()
+            ->assertSee($this->codigoEsperado());
     }
 
-    public function test_una_conversacion_vencida_se_reinicia(): void
+    public function test_una_conversacion_vencida_se_reinicia_y_no_se_asocia_a_un_reporte_antiguo(): void
     {
-        $this->impresora();
-        $this->escribir(self::NUMERO, 'La impresora IMP-DIR-01 no imprime, sale la hoja en blanco');
+        $this->escribir('la impresora DIS-0001 no imprime nada desde ayer');
 
-        $this->travel(WhatsappConversacion::MINUTOS_VIGENCIA + 1)->minutes();
-        $this->escribir(self::NUMERO, 'sí');
+        $this->travel(31)->minutes();
 
+        $respuesta = $this->escribir('sí');
+
+        $this->assertStringContainsString('No tengo ningún reporte en curso', $respuesta);
         $this->assertSame(0, Incidencia::count());
     }
 }

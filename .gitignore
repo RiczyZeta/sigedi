@@ -25,3 +25,7 @@ Thumbs.db
 
 # Archivos entregados por Claude (informes); no forman parte del código
 /Claude outputs/
+
+/herramientas/
+/archivos_nuevos/
+/referencia_cambios/

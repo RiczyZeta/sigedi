@@ -47,7 +47,7 @@ class IncidenciaController extends Controller
         return view('incidencias.create', [
             'dispositivos' => Dispositivo::with('ubicacion')
                 ->where('estado', '!=', 'de_baja')
-                ->orderBy('codigo_patrimonial')
+                ->orderBy('codigo')
                 ->get(),
         ]);
     }

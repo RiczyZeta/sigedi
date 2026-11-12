@@ -8,6 +8,9 @@
         <div class="d-flex gap-2">
             @if(auth()->user()->esAdministrador())
                 <a href="{{ route('dispositivos.importar') }}" class="btn btn-outline-primary">Importar desde Excel</a>
+                {{-- HU08: el PDF respeta los filtros de la búsqueda actual --}}
+                <a href="{{ route('dispositivos.exportar.pdf', request()->query()) }}" class="btn btn-outline-danger"
+                   title="Descargar el inventario en PDF para imprimirlo"><i class="bi bi-file-earmark-pdf-fill"></i> Exportar PDF</a>
             @endif
             <a href="{{ route('dispositivos.create') }}" class="btn btn-primary">Nuevo dispositivo</a>
         </div>
@@ -21,11 +24,11 @@
     <form method="GET" action="{{ route('dispositivos.index') }}" class="card shadow-sm mb-3" role="search">
         <div class="card-body row g-2 align-items-end">
             <div class="col-md-4">
-                <label for="q" class="form-label small mb-1">Código, serie, marca o modelo</label>
+                <label for="q" class="form-label small mb-1">Código (DIS-0012 o patrimonial), serie, marca o modelo</label>
                 <div class="input-group">
                     <span class="input-group-text"><i class="bi bi-search"></i></span>
                     <input type="search" id="q" name="q" value="{{ $filtros['q'] ?? '' }}" class="form-control"
-                           placeholder="Ej.: PC-01" maxlength="100" autocomplete="off">
+                           placeholder="Ej.: DIS-0012 o PC-01" maxlength="100" autocomplete="off">
                 </div>
             </div>
             <div class="col-6 col-md-2">
@@ -75,6 +78,7 @@
                 <thead class="table-light">
                 <tr>
                     <th>Código</th>
+                    <th>Cód. patrimonial</th>
                     <th>Tipo</th>
                     <th>Marca / Modelo</th>
                     <th>Ubicación</th>
@@ -86,7 +90,8 @@
                 <tbody>
                 @forelse($dispositivos as $d)
                     <tr>
-                        <td><a href="{{ route('dispositivos.show', $d) }}" class="fw-semibold text-decoration-none">{{ $d->codigo_patrimonial }}</a></td>
+                        <td><a href="{{ route('dispositivos.show', $d) }}" class="fw-semibold text-decoration-none">{{ $d->codigo }}</a></td>
+                        <td>{{ $d->codigo_patrimonial ?? '—' }}</td>
                         <td>{{ $d->tipo }}</td>
                         <td>{{ trim(($d->marca ?? '').' '.($d->modelo ?? '')) ?: '—' }}</td>
                         <td>{{ $d->ubicacion?->nombre ?? '—' }}</td>
@@ -95,7 +100,7 @@
                             <form method="POST" action="{{ route('dispositivos.estado', $d) }}" class="d-flex gap-1">
                                 @csrf
                                 @method('PATCH')
-                                <select name="estado" class="form-select form-select-sm" aria-label="Estado de {{ $d->codigo_patrimonial }}">
+                                <select name="estado" class="form-select form-select-sm" aria-label="Estado de {{ $d->codigo }}">
                                     @foreach(\App\Models\Dispositivo::ETIQUETAS as $valor => $etiqueta)
                                         <option value="{{ $valor }}" @selected($d->estado === $valor)>{{ $etiqueta }}</option>
                                     @endforeach

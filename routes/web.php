@@ -1,29 +1,21 @@
 <?php
 
-use App\Http\Controllers\AsistenteController;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\AsistenteController;
 use App\Http\Controllers\BitacoraController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\DispositivoController;
+use App\Http\Controllers\ExportacionDispositivoController;
 use App\Http\Controllers\ImportacionDispositivoController;
 use App\Http\Controllers\IncidenciaController;
 use App\Http\Controllers\MantenimientoController;
 use App\Http\Controllers\UserController;
-use App\Http\Controllers\WebhookWhatsAppController;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\RoleMiddleware;
-use App\Http\Middleware\VerificarFirmaWhatsApp;
 use App\Models\Role;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/panel');
-
-// Webhook de WhatsApp Business Cloud API (Sprint 5, HU17). Sin sesión de usuario: Meta lo llama directamente.
-// La verificación usa el token de .env y los mensajes se aceptan solo con la firma de Meta (RNF02).
-Route::get('webhook/whatsapp', [WebhookWhatsAppController::class, 'verificar'])->name('whatsapp.verificar');
-Route::post('webhook/whatsapp', [WebhookWhatsAppController::class, 'recibir'])
-    ->middleware([VerificarFirmaWhatsApp::class, 'throttle:120,1'])
-    ->name('whatsapp.recibir');
 
 // Visitantes
 Route::middleware('guest')->group(function () {
@@ -78,7 +70,11 @@ Route::middleware(['auth', EnsureUserIsActive::class])->group(function () {
         Route::get('importar-dispositivos/plantilla', [ImportacionDispositivoController::class, 'plantilla'])
             ->name('dispositivos.plantilla');
 
-        // Panel del asistente de WhatsApp (Sprint 5)
+        // Exportación del inventario en PDF (HU08)
+        Route::get('exportar-dispositivos/pdf', [ExportacionDispositivoController::class, 'pdf'])
+            ->name('dispositivos.exportar.pdf');
+
+        // Panel del asistente virtual de WhatsApp (Sprint 5)
         Route::get('asistente', [AsistenteController::class, 'index'])->name('asistente.index');
 
         // Asignación de técnicos (Sprint 3)

@@ -38,6 +38,6 @@ class MantenimientoController extends Controller
         $tipo = $datos['tipo_mantenimiento'];
 
         return redirect()->route('dispositivos.show', $dispositivo)
-            ->with('ok', "Mantenimiento {$tipo} registrado en la bitácora de {$dispositivo->codigo_patrimonial}.");
+            ->with('ok', "Mantenimiento {$tipo} registrado en la bitácora de {$dispositivo->codigo}.");
     }
 }

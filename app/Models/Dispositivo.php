@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\TieneCodigoInterno;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -9,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Dispositivo extends Model
 {
+    use TieneCodigoInterno;   // HU24: código interno DIS-NNNN (Sprint 5)
+
     /** HU05: estados permitidos. */
     public const ESTADOS = ['operativo', 'en_mantenimiento', 'inoperativo', 'de_baja'];
 
@@ -42,7 +45,8 @@ class Dispositivo extends Model
 
     /**
      * HU07: búsqueda con filtros combinables.
-     * «q» acepta coincidencias parciales del código patrimonial (también de serie, marca y modelo).
+     * «q» acepta coincidencias parciales del código interno (también abreviado, como «dis 46»),
+     * del código patrimonial, de la serie, la marca y el modelo.
      */
     public function scopeFiltrar(Builder $consulta, array $filtros): Builder
     {
@@ -51,8 +55,11 @@ class Dispositivo extends Model
         return $consulta
             ->when($texto !== '', function (Builder $q) use ($texto) {
                 $patron = '%'.addcslashes($texto, '\\%_').'%';
-                $q->where(function (Builder $q) use ($patron) {
-                    $q->where('codigo_patrimonial', 'like', $patron)
+                $codigoInterno = self::normalizarCodigoInterno($texto);   // «dis 46» => DIS-0046
+                $q->where(function (Builder $q) use ($patron, $codigoInterno) {
+                    $q->where('codigo', 'like', $patron)
+                        ->when($codigoInterno, fn ($q) => $q->orWhere('codigo', $codigoInterno))
+                        ->orWhere('codigo_patrimonial', 'like', $patron)
                         ->orWhere('serie', 'like', $patron)
                         ->orWhere('marca', 'like', $patron)
                         ->orWhere('modelo', 'like', $patron);
@@ -64,6 +71,18 @@ class Dispositivo extends Model
                 in_array($filtros['estado'] ?? null, self::ESTADOS, true),
                 fn ($q) => $q->where('estado', $filtros['estado'])
             );
+    }
+
+    /** Identificación completa para mostrar: «DIS-0012 · PC-LAB1-05» o solo «DIS-0012» si no tiene código patrimonial. */
+    public function etiqueta(): string
+    {
+        return $this->codigo_patrimonial ? "{$this->codigo} · {$this->codigo_patrimonial}" : (string) $this->codigo;
+    }
+
+    /** Descripción corta: «Impresora HP LaserJet». */
+    public function descripcionCorta(): string
+    {
+        return trim("{$this->tipo} {$this->marca} {$this->modelo}");
     }
 
     public function etiquetaEstado(): string

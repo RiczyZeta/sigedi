@@ -36,7 +36,9 @@ class ModeloDatosTest extends TestCase
         // Sprint 4: se desactivan los eventos para que los observers de la bitácora (HU13)
         // no agreguen registros automáticos y la prueba verifique solo las relaciones.
         [$dispositivo, $incidencia] = Model::withoutEvents(function () use ($ubicacion, $tecnico, $docente) {
-            $dispositivo = Dispositivo::create([
+            // Sin eventos tampoco se ejecuta la asignación automática del código interno (HU24): se indica a mano.
+            $dispositivo = Dispositivo::forceCreate([
+                'codigo' => 'DIS-0001',
                 'codigo_patrimonial' => 'PC-001',
                 'tipo' => 'Computadora',
                 'ubicacion_id' => $ubicacion->id,

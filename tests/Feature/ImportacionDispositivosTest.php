@@ -69,7 +69,7 @@ class ImportacionDispositivosTest extends TestCase
             ['PC-002', 'Laptop', 'Lenovo', null, null, null, 'En mantenimiento', 'taller de computación', 'resp@ina54.test'],
             // fila 4: código repetido dentro del archivo
             ['PC-001', 'Computadora', null, null, null, null, null, null, null],
-            // fila 5: falta el código
+            // fila 5: sin código patrimonial (HU24: es opcional; el sistema le asigna su código interno)
             [null, 'Impresora', null, null, null, null, null, null, null],
             // fila 6: ubicación inexistente
             ['PC-005', 'Proyector', null, null, null, null, null, 'Sala que no existe', null],
@@ -79,11 +79,13 @@ class ImportacionDispositivosTest extends TestCase
             ->post(route('dispositivos.importar.store'), ['archivo' => $archivo])
             ->assertSessionHas('resultado', function (array $r) {
                 return $r['total'] === 5
-                    && $r['creados'] === 2
-                    && array_column($r['errores'], 'fila') === [4, 5, 6];
+                    && $r['creados'] === 3
+                    && array_column($r['errores'], 'fila') === [4, 6]
+                    && array_column($r['asignados'], 'codigo') === ['DIS-0001', 'DIS-0002', 'DIS-0003'];
             });
 
-        $this->assertSame(2, Dispositivo::count());
+        $this->assertSame(3, Dispositivo::count());
+        $this->assertDatabaseHas('dispositivos', ['tipo' => 'Impresora', 'codigo_patrimonial' => null, 'codigo' => 'DIS-0003']);
         $this->assertDatabaseHas('dispositivos', ['codigo_patrimonial' => 'PC-001', 'estado' => 'operativo']);
         $this->assertDatabaseHas('dispositivos', ['codigo_patrimonial' => 'PC-002', 'estado' => 'en_mantenimiento']);
         $this->assertDatabaseMissing('dispositivos', ['codigo_patrimonial' => 'PC-005']);

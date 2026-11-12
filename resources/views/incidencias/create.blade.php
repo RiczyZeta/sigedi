@@ -17,7 +17,7 @@
                             <option value="">Selecciona un dispositivo</option>
                             @foreach($dispositivos as $d)
                                 <option value="{{ $d->id }}" @selected((int) old('dispositivo_id') === $d->id)>
-                                    {{ $d->codigo_patrimonial }} — {{ $d->tipo }}@if($d->ubicacion) ({{ $d->ubicacion->nombre }})@endif
+                                    {{ $d->etiqueta() }} — {{ $d->tipo }}@if($d->ubicacion) ({{ $d->ubicacion->nombre }})@endif
                                 </option>
                             @endforeach
                         </select>

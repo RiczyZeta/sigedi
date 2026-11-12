@@ -46,7 +46,7 @@ class BitacoraTest extends TestCase
         $this->assertSame(Dispositivo::first()->id, $registro->dispositivo_id);
         $this->assertSame(Bitacora::TIPO_AUTOMATICA, $registro->tipo);
         $this->assertNotNull($registro->fecha);
-        $this->assertStringContainsString('PC-001', $registro->descripcion);
+        $this->assertStringContainsString('DIS-0001', $registro->descripcion);
     }
 
     public function test_el_cambio_de_estado_del_dispositivo_queda_registrado(): void
@@ -209,10 +209,10 @@ class BitacoraTest extends TestCase
         Dispositivo::create($this->datosDispositivo(['codigo_patrimonial' => 'IMP-BBB', 'tipo' => 'Impresora']));
 
         $this->actingAs($tecnico)->get(route('bitacora.index'))
-            ->assertOk()->assertSee('PC-AAA')->assertSee('IMP-BBB');
+            ->assertOk()->assertSee('DIS-0001')->assertSee('DIS-0002');
 
-        $this->actingAs($tecnico)->get(route('bitacora.index', ['q' => 'IMP-B']))
-            ->assertOk()->assertSee('IMP-BBB')->assertDontSee('PC-AAA');
+        $this->actingAs($tecnico)->get(route('bitacora.index', ['q' => 'DIS-0002']))
+            ->assertOk()->assertSee('DIS-0002')->assertDontSee('DIS-0001');
 
         $this->actingAs($tecnico)->get(route('bitacora.index', ['tipo' => 'manual']))
             ->assertOk()->assertSee('No hay actividades registradas.');

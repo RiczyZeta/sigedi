@@ -14,7 +14,7 @@
     <form method="GET" action="{{ route('incidencias.index') }}" class="card shadow-sm mb-3" role="search">
         <div class="card-body row g-2 align-items-end">
             <div class="col-md-4">
-                <label for="q" class="form-label small mb-1">Código de incidencia o de dispositivo</label>
+                <label for="q" class="form-label small mb-1">Código de incidencia o de dispositivo (DIS-0012)</label>
                 <div class="input-group">
                     <span class="input-group-text"><i class="bi bi-search"></i></span>
                     <input type="search" id="q" name="q" value="{{ $filtros['q'] ?? '' }}" class="form-control"
@@ -80,7 +80,7 @@
                 @forelse($incidencias as $i)
                     <tr>
                         <td><a href="{{ route('incidencias.show', $i) }}" class="fw-semibold text-decoration-none">{{ $i->codigo }}</a></td>
-                        <td>{{ $i->dispositivo->codigo_patrimonial }} <span class="text-muted small">{{ $i->dispositivo->tipo }}</span></td>
+                        <td>{{ $i->dispositivo->codigo }} <span class="text-muted small">{{ $i->dispositivo->tipo }}</span></td>
                         <td>{{ $i->categoria }}</td>
                         <td><span class="badge {{ $i->clasePrioridad() }}">{{ $i->etiquetaPrioridad() }}</span></td>
                         <td><span class="badge {{ $i->claseEstado() }}">{{ $i->etiquetaEstado() }}</span></td>

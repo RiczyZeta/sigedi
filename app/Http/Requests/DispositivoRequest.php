@@ -14,6 +14,15 @@ class DispositivoRequest extends FormRequest
         return true; // el acceso lo controla RoleMiddleware en la ruta
     }
 
+    /** HU24: el código patrimonial y la serie son opcionales; vacío o «S/N» se guardan como nulos. */
+    protected function prepareForValidation(): void
+    {
+        $this->merge([
+            'codigo_patrimonial' => Dispositivo::normalizarCodigoPatrimonial($this->input('codigo_patrimonial')),
+            'serie' => Dispositivo::normalizarSerie($this->input('serie')),
+        ]);
+    }
+
     public function rules(): array
     {
         // En "crear" la ruta no trae dispositivo, por lo que ignore(null) no excluye nada.
@@ -21,13 +30,13 @@ class DispositivoRequest extends FormRequest
 
         return [
             'codigo_patrimonial' => [
-                'required', 'string', 'max:40',
+                'nullable', 'string', 'max:40',
                 Rule::unique('dispositivos', 'codigo_patrimonial')->ignore($dispositivo),
             ],
             'tipo' => ['required', 'string', 'max:40'],
             'marca' => ['nullable', 'string', 'max:60'],
             'modelo' => ['nullable', 'string', 'max:80'],
-            'serie' => ['nullable', 'string', 'max:80'],
+            'serie' => ['nullable', 'string', 'max:80', Rule::unique('dispositivos', 'serie')->ignore($dispositivo)],
             'caracteristicas' => ['nullable', 'string', 'max:2000'],
             'estado' => ['required', Rule::in(Dispositivo::ESTADOS)],
             'ubicacion_id' => ['required', 'exists:ubicaciones,id'],
@@ -38,9 +47,10 @@ class DispositivoRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'codigo_patrimonial.required' => 'El código patrimonial es obligatorio.',
             'codigo_patrimonial.unique' => 'Ya existe un dispositivo con ese código patrimonial.',
             'codigo_patrimonial.max' => 'El código patrimonial no debe superar 40 caracteres.',
+            'serie.unique' => 'Ya existe un dispositivo con esa serie (posible equipo duplicado).',
+            'serie.max' => 'La serie no debe superar 80 caracteres.',
             'tipo.required' => 'El tipo de dispositivo es obligatorio.',
             'estado.required' => 'Selecciona el estado del dispositivo.',
             'estado.in' => 'El estado seleccionado no es válido.',

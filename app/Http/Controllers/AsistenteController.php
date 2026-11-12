@@ -4,49 +4,41 @@ namespace App\Http\Controllers;
 
 use App\Models\Incidencia;
 use App\Models\WhatsappMensaje;
-use App\Services\WhatsApp\GeminiCliente;
-use App\Services\WhatsApp\WhatsAppCliente;
-use Illuminate\Http\Request;
 use Illuminate\View\View;
 
 /**
- * Sprint 5 - HU17: panel del asistente de WhatsApp para el administrador.
- * Muestra el estado de la conexión, los indicadores de uso y los últimos mensajes.
+ * Sprint 5 - Panel «Asistente» (solo administrador): estado de la conexión con WhatsApp y Gemini,
+ * indicadores de uso y últimos mensajes atendidos. Nunca muestra las claves, solo si están configuradas.
  */
 class AsistenteController extends Controller
 {
-    public function index(Request $request, WhatsAppCliente $whatsapp, GeminiCliente $gemini): View
+    public function index(): View
     {
-        $entrantes = WhatsappMensaje::where('direccion', WhatsappMensaje::ENTRANTE);
+        $whatsapp = (array) config('services.whatsapp');
+        $gemini = (array) config('services.gemini');
+
+        $conexion = [
+            'WhatsApp · token de acceso' => filled($whatsapp['token'] ?? null),
+            'WhatsApp · identificador del número' => filled($whatsapp['phone_number_id'] ?? null),
+            'WhatsApp · token de verificación del webhook' => filled($whatsapp['verify_token'] ?? null),
+            'WhatsApp · clave secreta de la app (firma)' => filled($whatsapp['app_secret'] ?? null),
+            'Gemini · clave de API' => filled($gemini['key'] ?? null),
+        ];
+
         $indicadores = [
-            'recibidos' => (clone $entrantes)->count(),
-            'hoy' => (clone $entrantes)->whereDate('created_at', today())->count(),
-            'gemini' => (clone $entrantes)->where('interprete', 'gemini')->count(),
-            'no_entendidos' => (clone $entrantes)->where('intencion', 'desconocida')->count(),
-            'errores_envio' => WhatsappMensaje::where('estado_envio', 'error')->count(),
-            'incidencias' => Incidencia::where('canal', 'whatsapp')->count(),
+            ['etiqueta' => 'Mensajes recibidos', 'valor' => WhatsappMensaje::count(), 'icono' => 'bi-chat-dots-fill', 'color' => 'primary'],
+            ['etiqueta' => 'Recibidos hoy', 'valor' => WhatsappMensaje::whereDate('created_at', today())->count(), 'icono' => 'bi-calendar-day-fill', 'color' => 'info'],
+            ['etiqueta' => 'Interpretados con Gemini', 'valor' => WhatsappMensaje::where('interprete', 'gemini')->count(), 'icono' => 'bi-stars', 'color' => 'success'],
+            ['etiqueta' => 'No entendidos', 'valor' => WhatsappMensaje::where('intencion', 'desconocida')->count(), 'icono' => 'bi-question-circle-fill', 'color' => 'warning'],
+            ['etiqueta' => 'Errores de envío', 'valor' => WhatsappMensaje::where('estado_envio', 'error')->count(), 'icono' => 'bi-exclamation-octagon-fill', 'color' => 'danger'],
+            ['etiqueta' => 'Incidencias creadas por WhatsApp', 'valor' => Incidencia::where('canal', 'whatsapp')->count(), 'icono' => 'bi-ticket-detailed-fill', 'color' => 'secondary'],
         ];
 
         return view('asistente.index', [
-            'conexion' => [
-                ['Token de acceso de WhatsApp', filled(config('services.whatsapp.token'))],
-                ['Phone number ID', filled(config('services.whatsapp.phone_number_id'))],
-                ['Token de verificación del webhook', filled(config('services.whatsapp.verify_token'))],
-                ['Clave secreta de la app (firma de Meta)', filled(config('services.whatsapp.app_secret'))],
-                ['API key de Gemini', $gemini->configurado()],
-            ],
-            'listo' => $whatsapp->configurado() && filled(config('services.whatsapp.app_secret')),
-            'urlWebhook' => route('whatsapp.recibir'),
+            'conexion' => $conexion,
+            'webhook' => route('whatsapp.verificar'),
             'indicadores' => $indicadores,
-            'tarjetas' => [
-                ['Mensajes recibidos', $indicadores['recibidos'], 'bi-chat-dots-fill', 'primary'],
-                ['Recibidos hoy', $indicadores['hoy'], 'bi-calendar-check', 'info'],
-                ['Interpretados con Gemini', $indicadores['gemini'], 'bi-stars', 'success'],
-                ['No entendidos', $indicadores['no_entendidos'], 'bi-question-circle-fill', 'warning'],
-                ['Errores de envío', $indicadores['errores_envio'], 'bi-exclamation-octagon-fill', 'danger'],
-                ['Incidencias por WhatsApp', $indicadores['incidencias'], 'bi-ticket-detailed-fill', 'secondary'],
-            ],
-            'mensajes' => WhatsappMensaje::with('usuario')->latest('id')->paginate(25),
+            'mensajes' => WhatsappMensaje::with('usuario')->latest('id')->limit(20)->get(),
         ]);
     }
 }

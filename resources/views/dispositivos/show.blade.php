@@ -1,12 +1,12 @@
 @extends('layouts.app')
 
-@section('titulo', 'Ficha '.$dispositivo->codigo_patrimonial)
+@section('titulo', 'Ficha '.$dispositivo->codigo)
 
 @section('contenido')
     {{-- HU15: ficha del dispositivo con su historial de incidencias y actividades --}}
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <h1 class="h3 mb-0">
-            {{ $dispositivo->codigo_patrimonial }}
+            {{ $dispositivo->codigo }}
             <span class="badge fs-6 bg-{{ $dispositivo->colorEstado() }}">{{ $dispositivo->etiquetaEstado() }}</span>
         </h1>
         <div class="d-flex gap-2">
@@ -22,6 +22,12 @@
                 <div class="card-body">
                     <h2 class="h6 text-uppercase text-muted fw-bold mb-3">Datos generales</h2>
                     <dl class="row mb-0">
+                        <dt class="col-sm-4">Código interno</dt>
+                        <dd class="col-sm-8 fw-semibold">{{ $dispositivo->codigo }}</dd>
+
+                        <dt class="col-sm-4">Código patrimonial</dt>
+                        <dd class="col-sm-8">{{ $dispositivo->codigo_patrimonial ?? '—' }}</dd>
+
                         <dt class="col-sm-4">Tipo</dt>
                         <dd class="col-sm-8">{{ $dispositivo->tipo }}</dd>
 

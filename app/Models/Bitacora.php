@@ -110,7 +110,7 @@ class Bitacora extends Model
                 $patron = '%'.addcslashes($texto, '\\%_').'%';
                 $q->where(function (Builder $q) use ($patron) {
                     $q->where('descripcion', 'like', $patron)
-                        ->orWhereHas('dispositivo', fn ($d) => $d->where('codigo_patrimonial', 'like', $patron))
+                        ->orWhereHas('dispositivo', fn ($d) => $d->where(fn ($w) => $w->where('codigo', 'like', $patron)->orWhere('codigo_patrimonial', 'like', $patron)))
                         ->orWhereHas('incidencia', fn ($i) => $i->where('codigo', 'like', $patron));
                 });
             })

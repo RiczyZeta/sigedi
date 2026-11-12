@@ -10,6 +10,7 @@ use App\Models\User;
 /**
  * Sprint 4 - HU13: registra en la bitácora toda acción relevante sobre los dispositivos.
  * Se ejecuta para cualquier origen del cambio (formulario, cambio rápido de estado o importación desde Excel).
+ * Sprint 5 - HU24: los mensajes identifican al equipo con su código interno (y el patrimonial, si lo tiene).
  */
 class DispositivoObserver
 {
@@ -30,7 +31,7 @@ class DispositivoObserver
 
         Bitacora::registrar(
             'registro_dispositivo',
-            "Se registró el dispositivo {$dispositivo->codigo_patrimonial} ({$dispositivo->tipo}) con estado «{$estado}».",
+            "Se registró el dispositivo {$dispositivo->etiqueta()} ({$dispositivo->tipo}) con estado «{$estado}».",
             dispositivo: $dispositivo,
         );
     }
@@ -43,7 +44,7 @@ class DispositivoObserver
             $anterior = Dispositivo::ETIQUETAS[$dispositivo->getOriginal('estado')] ?? $dispositivo->getOriginal('estado');
             Bitacora::registrar(
                 'cambio_estado_dispositivo',
-                "Estado de {$dispositivo->codigo_patrimonial}: «{$anterior}» → «{$dispositivo->etiquetaEstado()}».",
+                "Estado de {$dispositivo->etiqueta()}: «{$anterior}» → «{$dispositivo->etiquetaEstado()}».",
                 dispositivo: $dispositivo,
             );
         }
@@ -53,7 +54,7 @@ class DispositivoObserver
             $nueva = $this->nombreUbicacion($dispositivo->ubicacion_id);
             Bitacora::registrar(
                 'cambio_ubicacion',
-                "Ubicación de {$dispositivo->codigo_patrimonial}: «{$anterior}» → «{$nueva}».",
+                "Ubicación de {$dispositivo->etiqueta()}: «{$anterior}» → «{$nueva}».",
                 dispositivo: $dispositivo,
             );
         }
@@ -63,7 +64,7 @@ class DispositivoObserver
             $nuevo = $this->nombreUsuario($dispositivo->responsable_id);
             Bitacora::registrar(
                 'cambio_responsable',
-                "Responsable de {$dispositivo->codigo_patrimonial}: «{$anterior}» → «{$nuevo}».",
+                "Responsable de {$dispositivo->etiqueta()}: «{$anterior}» → «{$nuevo}».",
                 dispositivo: $dispositivo,
             );
         }
@@ -73,7 +74,7 @@ class DispositivoObserver
         if ($generales) {
             Bitacora::registrar(
                 'actualizacion_dispositivo',
-                "Se actualizaron los datos de {$dispositivo->codigo_patrimonial}: ".implode(', ', $generales).'.',
+                "Se actualizaron los datos de {$dispositivo->etiqueta()}: ".implode(', ', $generales).'.',
                 dispositivo: $dispositivo,
             );
         }

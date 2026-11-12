@@ -14,6 +14,9 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // Sprint 5: Meta no envía token CSRF; el webhook se protege con la firma X-Hub-Signature-256.
         $middleware->validateCsrfTokens(except: ['webhook/whatsapp']);
+
+        // Sprint 5: detrás de Cloudflare Tunnel se confía en X-Forwarded-* para generar URLs https correctas.
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

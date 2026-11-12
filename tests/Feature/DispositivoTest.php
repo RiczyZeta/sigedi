@@ -62,6 +62,7 @@ class DispositivoTest extends TestCase
 
         $this->actingAs($tecnico)->get(route('dispositivos.index'))
             ->assertOk()
+            ->assertSee('DIS-0001')   // HU24: el sistema asigna el código interno
             ->assertSee('PC-001')
             ->assertSee('Taller de Computación');
     }
@@ -82,7 +83,8 @@ class DispositivoTest extends TestCase
         $tecnico = $this->crearUsuario(Role::TECNICO);
 
         $this->actingAs($tecnico)->post(route('dispositivos.store'), [])
-            ->assertSessionHasErrors(['codigo_patrimonial', 'tipo', 'estado', 'ubicacion_id']);
+            ->assertSessionHasErrors(['tipo', 'estado', 'ubicacion_id'])
+            ->assertSessionDoesntHaveErrors('codigo_patrimonial');   // HU24: el código patrimonial es opcional
     }
 
     public function test_la_ubicacion_y_el_responsable_deben_existir(): void

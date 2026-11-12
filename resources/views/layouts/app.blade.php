@@ -53,9 +53,10 @@
                     </li>
                     <li class="nav-item">
                         <a class="nav-link {{ request()->routeIs('asistente.*') ? 'active' : '' }}" href="{{ route('asistente.index') }}">
-                            <i class="bi bi-whatsapp"></i> Asistente</a>
+                            <i class="bi bi-robot"></i> Asistente</a>
                     </li>
                 @endif
+                @include('sprint6.partials.menu')
             </ul>
             <div class="d-flex align-items-center gap-3 mt-3 mt-md-0">
                 <div class="sg-user">

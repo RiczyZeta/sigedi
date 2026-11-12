@@ -14,6 +14,7 @@ use Illuminate\View\View;
 
 /**
  * Sprint 2 - Inventario de dispositivos (HU03, HU04, HU05).
+ * Sprint 5 - Código interno automático (HU24).
  * Sprint 4 - Búsqueda (HU07) y ficha del dispositivo con su historial (HU15).
  * Acceso: administrador y técnico (lo controla RoleMiddleware en la ruta).
  * Un dispositivo no se elimina: se le cambia el estado a "de baja" para conservar su historial.
@@ -27,7 +28,7 @@ class DispositivoController extends Controller
 
         $dispositivos = Dispositivo::with(['ubicacion', 'responsable'])
             ->filtrar($filtros)
-            ->orderBy('codigo_patrimonial')
+            ->orderBy('codigo')
             ->paginate(15)
             ->withQueryString();
 
@@ -78,9 +79,11 @@ class DispositivoController extends Controller
 
     public function store(DispositivoRequest $request): RedirectResponse
     {
-        Dispositivo::create($request->validated());
+        // HU24: el sistema asigna el código interno (DIS-NNNN) dentro de una transacción.
+        $dispositivo = Dispositivo::registrar($request->validated());
 
-        return redirect()->route('dispositivos.index')->with('ok', 'Dispositivo registrado correctamente.');
+        return redirect()->route('dispositivos.index')
+            ->with('ok', "Dispositivo registrado con el código {$dispositivo->codigo}.");
     }
 
     public function edit(Dispositivo $dispositivo): View
@@ -107,7 +110,7 @@ class DispositivoController extends Controller
 
         $dispositivo->update($datos);
 
-        return back()->with('ok', "Estado de {$dispositivo->codigo_patrimonial} actualizado a «{$dispositivo->etiquetaEstado()}».");
+        return back()->with('ok', "Estado de {$dispositivo->codigo} actualizado a «{$dispositivo->etiquetaEstado()}».");
     }
 
     /** Listas controladas para el formulario (HU04). */

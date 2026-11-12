@@ -19,7 +19,7 @@
                         </span>
                         @if(($mostrarDispositivo ?? true) && $r->dispositivo)
                             <a href="{{ route('dispositivos.show', $r->dispositivo) }}" class="small text-decoration-none">
-                                <i class="bi bi-pc-display"></i> {{ $r->dispositivo->codigo_patrimonial }}</a>
+                                <i class="bi bi-pc-display"></i> {{ $r->dispositivo->etiqueta() }}</a>
                         @endif
                         @if($r->incidencia)
                             <a href="{{ route('incidencias.show', $r->incidencia) }}" class="small text-decoration-none">

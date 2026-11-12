@@ -4,152 +4,269 @@ namespace App\Services\WhatsApp;
 
 use App\Models\Dispositivo;
 use App\Models\Incidencia;
-use Illuminate\Support\Str;
 
 /**
- * Sprint 5 - Interpreta el mensaje del usuario (HU18, HU20).
+ * HU18 - Interpretación del mensaje del usuario.
  *
- * 1. Las reglas locales siempre se ejecutan: detectan los códigos de incidencia (INC-AAAA-NNN)
- *    y los códigos patrimoniales que EXISTEN en la base de datos.
- * 2. Si Gemini está configurado, aporta la intención, la descripción y la categoría de la falla.
- *    Si Gemini no responde, se usa la intención calculada por las reglas (el asistente no se detiene).
+ * Combina dos fuentes:
+ *  1. Reglas locales (siempre se ejecutan): detectan códigos INC-AAAA-NNN, códigos de dispositivo
+ *     (DIS-NNNN, también «dis 46», o el código patrimonial) y palabras clave.
+ *  2. Gemini API (solo cuando las reglas no bastan): aporta intención, descripción y categoría.
+ *
+ * Los códigos que proponga cualquiera de las dos fuentes se VALIDAN contra la base de datos: si no existen
+ * solo se conservan como «mencionados» para responder que no se encontraron. La IA no puede inventar datos.
  */
 class Interprete
 {
-    public const INTENCIONES = [
-        'saludo',
-        'ayuda',
-        'consultar_dispositivo',
-        'consultar_incidencia',
-        'mis_incidencias',
-        'reportar_incidencia',
-        'confirmar',
-        'cancelar',
-        'desconocida',
-    ];
+    public const CONFIRMAR = ['si', 'sii', 'ok', 'dale', 'claro', 'confirmo', 'confirmar', 'confirmado', 'correcto', 'yes', 'si confirmo', 'si, confirmo', 'si registralo', 'registralo'];
 
-    private const PALABRAS_FALLA = [
-        'reportar', 'reporto', 'reporte', 'falla', 'fallo', 'no funciona', 'no enciende', 'no prende', 'no imprime',
-        'no carga', 'no conecta', 'no hay internet', 'sin internet', 'malogr', 'averi', 'problema', 'error', 'roto',
-        'rota', 'se apaga', 'se cuelga', 'lento', 'pantalla azul', 'no da imagen', 'no responde',
-    ];
+    public const CANCELAR = ['no', 'nop', 'cancelar', 'cancela', 'cancelalo', 'anular', 'anula', 'olvidalo', 'no gracias', 'no registrar'];
 
-    public function __construct(private readonly GeminiCliente $gemini)
-    {
-    }
+    private const MINIMO_DESCRIPCION = 10;
+
+    public function __construct(private GeminiCliente $gemini) {}
 
     /**
-     * @return array{intencion: string, codigo_dispositivo: ?string, codigo_incidencia: ?string,
-     *               descripcion: ?string, categoria: ?string, interprete: string, codigo_mencionado: ?string}
+     * Interpretación completa (reglas + Gemini + validación contra la base de datos).
+     *
+     * @return array{intencion:string, dispositivo:?Dispositivo, mencionado:?string, incidencia:?string, descripcion:?string, categoria:?string, interprete:string}
      */
-    public function interpretar(string $texto, string $paso = 'inicio'): array
+    public function interpretar(string $texto): array
     {
-        $reglas = $this->porReglas($texto, $paso);
-        $ia = $this->gemini->clasificar($texto, $paso);
+        $reglas = self::reglas($texto);
+        $intencion = $reglas['intencion'];
+        $referencias = $reglas['referencias'];
+        $incidencia = $reglas['incidencia'];
+        $descripcion = $reglas['descripcion'];
+        $categoria = $reglas['categoria'];
+        $interprete = 'reglas';
 
-        if ($ia === null) {
-            return $reglas;
+        if ($this->reglasNoBastan($reglas)) {
+            $ia = $this->gemini->interpretar($texto);
+
+            if ($ia !== null) {
+                $interprete = 'gemini';
+
+                if ($intencion === 'desconocida' || in_array($intencion, ['consultar_dispositivo', 'consultar_incidencia'], true)) {
+                    $intencion = $ia['intencion'];
+                }
+                if ($ia['codigo_dispositivo']) {
+                    $referencias[] = $ia['codigo_dispositivo'];
+                }
+                $incidencia ??= self::normalizarIncidencia($ia['codigo_incidencia']);
+                if ($ia['descripcion'] && mb_strlen($ia['descripcion']) >= self::MINIMO_DESCRIPCION) {
+                    $descripcion = $ia['descripcion'];
+                }
+                $categoria = $ia['categoria'] ?? $categoria;
+            }
         }
 
-        // Los códigos se validan contra la base de datos: un código propuesto por la IA que no existe
-        // se conserva solo como «mencionado», para responder que no se encontró (RNF08).
-        $codigoIa = $this->limpiarCodigo($ia['codigo_dispositivo'] ?? null);
-        $dispositivoIa = $codigoIa ? Dispositivo::whereRaw('UPPER(codigo_patrimonial) = ?', [$codigoIa])->value('codigo_patrimonial') : null;
-        $incidenciaIa = $this->limpiarCodigo($ia['codigo_incidencia'] ?? null);
-
-        return [
-            'intencion' => $ia['intencion'],
-            'codigo_dispositivo' => $reglas['codigo_dispositivo'] ?? $dispositivoIa,
-            'codigo_incidencia' => $reglas['codigo_incidencia']
-                ?? (preg_match('/^INC-\d{4}-\d{3,}$/', (string) $incidenciaIa) ? $incidenciaIa : null),
-            'descripcion' => filled($ia['descripcion'] ?? null) ? Str::limit(trim($ia['descripcion']), 1000) : $reglas['descripcion'],
-            'categoria' => in_array($ia['categoria'] ?? null, Incidencia::CATEGORIAS, true) ? $ia['categoria'] : $reglas['categoria'],
-            'interprete' => 'gemini',
-            'codigo_mencionado' => $reglas['codigo_mencionado'] ?? $codigoIa,
-        ];
-    }
-
-    /** Interpretación sin IA: palabras clave y expresiones regulares. */
-    public function porReglas(string $texto, string $paso = 'inicio'): array
-    {
-        $plano = Str::of($texto)->lower()->ascii()->squish()->toString();
-
-        $codigoIncidencia = preg_match('/\bINC-\d{4}-\d{3,}\b/i', $texto, $m) ? strtoupper($m[0]) : null;
-        $codigoDispositivo = $this->buscarCodigoDispositivo($texto);
-        $mencionado = $codigoDispositivo ?? $this->codigoCandidato($texto, $codigoIncidencia);
-        $esFalla = Str::contains($plano, self::PALABRAS_FALLA);
-
-        $intencion = match (true) {
-            (bool) preg_match('/^(si|s|ok|okey|confirmo|confirmar|dale|correcto|de acuerdo|claro)\b/', $plano) && $paso !== 'inicio' => 'confirmar',
-            (bool) preg_match('/^(no|nop|nel)[\s,.!]*$/', $plano),
-            (bool) preg_match('/^(cancelar|cancela|cancelo|olvidalo|salir)\b/', $plano) => 'cancelar',
-            Str::contains($plano, ['mis incidencias', 'mis reportes', 'mis tickets', 'mis casos']) => 'mis_incidencias',
-            $esFalla => 'reportar_incidencia',
-            $codigoIncidencia !== null => 'consultar_incidencia',
-            $mencionado !== null || Str::contains($plano, ['estado del', 'estado de', 'como esta', 'donde esta', 'consultar']) => 'consultar_dispositivo',
-            Str::contains($plano, ['ayuda', 'menu', 'opciones', 'que puedes', 'como funciona']) => 'ayuda',
-            (bool) preg_match('/^(hola|buenos|buenas|buen dia|saludos)\b/', $plano) => 'saludo',
-            default => 'desconocida',
-        };
+        [$dispositivo, $mencionado] = $this->resolverDispositivo($referencias);
 
         return [
             'intencion' => $intencion,
-            'codigo_dispositivo' => $codigoDispositivo,
-            'codigo_incidencia' => $codigoIncidencia,
-            'descripcion' => $esFalla ? Str::limit(trim($texto), 1000) : null,
-            'categoria' => $esFalla ? $this->categoriaPorReglas($plano) : null,
-            'interprete' => 'reglas',
-            'codigo_mencionado' => $mencionado,
+            'dispositivo' => $dispositivo,
+            'mencionado' => $mencionado,
+            'incidencia' => $incidencia,
+            'descripcion' => $descripcion,
+            'categoria' => $categoria,
+            'interprete' => $interprete,
         ];
     }
 
-    /** Busca en el texto un código patrimonial registrado (sin distinguir mayúsculas; el más largo primero). */
-    public function buscarCodigoDispositivo(string $texto): ?string
+    /**
+     * Busca el dispositivo escrito en un texto, solo con reglas (se usa en medio del flujo de reporte).
+     *
+     * @return array{0:?Dispositivo, 1:?string} [dispositivo encontrado, código mencionado que no existe]
+     */
+    public function localizarDispositivo(string $texto): array
     {
-        $codigos = Dispositivo::query()->pluck('codigo_patrimonial')
-            ->sortByDesc(fn ($c) => strlen($c));
-
-        foreach ($codigos as $codigo) {
-            if (preg_match('/(?<![A-Z0-9-])'.preg_quote($codigo, '/').'(?![A-Z0-9-])/i', $texto)) {
-                return $codigo;
-            }
-        }
-
-        return null;
+        return $this->resolverDispositivo(self::referenciasDeDispositivo($texto));
     }
 
-    /** Texto con forma de código (letras/números separados por guiones) que no existe en el inventario. */
-    private function codigoCandidato(string $texto, ?string $codigoIncidencia): ?string
+    /**
+     * Interpretación solo con reglas locales; no consulta la base de datos ni Gemini.
+     *
+     * @return array{intencion:string, referencias:array<int,string>, incidencia:?string, descripcion:?string, categoria:string}
+     */
+    public static function reglas(string $texto): array
     {
-        if (! preg_match_all('/\b[A-Z0-9]+(?:-[A-Z0-9]+)+\b/i', $texto, $m)) {
-            return null;
-        }
+        $plano = self::plano($texto);
+        $referencias = self::referenciasDeDispositivo($texto);
+        $incidencia = self::codigoIncidencia($texto);
 
-        foreach ($m[0] as $token) {
-            if (strtoupper($token) !== $codigoIncidencia && preg_match('/\d/', $token)) {
-                return strtoupper($token);
-            }
-        }
-
-        return null;
+        return [
+            'intencion' => self::detectarIntencion($plano, $referencias !== [], $incidencia !== null),
+            'referencias' => $referencias,
+            'incidencia' => $incidencia,
+            'descripcion' => self::limpiarDescripcion($texto),
+            'categoria' => self::detectarCategoria($plano),
+        ];
     }
 
-    private function categoriaPorReglas(string $plano): string
+    // ------------------------------------------------------------------ Reglas
+
+    private static function detectarIntencion(string $plano, bool $hayDispositivo, bool $hayIncidencia): string
+    {
+        if (in_array($plano, self::CONFIRMAR, true)) {
+            return 'confirmar';
+        }
+        if (in_array($plano, self::CANCELAR, true)) {
+            return 'cancelar';
+        }
+
+        if (preg_match('/\bmis (incidencias|reportes|tickets|casos|solicitudes|fallas|pendientes)\b/', $plano)) {
+            return 'mis_incidencias';
+        }
+        if ($hayIncidencia) {
+            return 'consultar_incidencia';
+        }
+        if (preg_match('/\bmi (incidencia|ticket|reporte|caso|solicitud)\b/', $plano)) {
+            return 'mis_incidencias';
+        }
+
+        if (preg_match(self::FALLA, $plano)) {
+            return 'reportar_incidencia';
+        }
+
+        if ($hayDispositivo || preg_match('/\b(estado|como esta|como va|donde esta|ubicacion|ubicado|consultar|consulta|revisar|informacion|info|datos|situacion|en que estado)\b/', $plano)) {
+            return 'consultar_dispositivo';
+        }
+
+        if (preg_match('/\b(ayuda|ayudame|que puedes hacer|que haces|como funciona|opciones|menu|comandos|help|instrucciones)\b/', $plano)) {
+            return 'ayuda';
+        }
+        if (preg_match('/^(hola+|holi|buenas|buenos dias|buen dia|buenas tardes|buenas noches|hey|ey|que tal|saludos|hi)\b/', $plano)
+            && str_word_count($plano) <= 5) {
+            return 'saludo';
+        }
+
+        return 'desconocida';
+    }
+
+    /** Palabras y frases que indican una falla (ya sin tildes). */
+    private const FALLA = '/\b(no (imprime|enciende|prende|funciona|funcionan|sirve|abre|carga|arranca|inicia|responde|conecta|reconoce|detecta|lee|da)|se (malogro|malogra|congela|cuelga|apaga|reinicia|trabo|traba|cayo|quemo)|malograd[oa]|averiad[oa]|danad[oa]|rot[oa]|quemad[oa]|lent[oa]|sin (internet|senal|energia|luz|sonido|imagen)|pantalla (azul|negra|rota|en blanco)|falla|fallas|fallo|fallando|problema|problemas|averia|error|reportar|reportarte|quiero reportar|necesito reportar)\b/';
+
+    private static function detectarCategoria(string $plano): string
     {
         return match (true) {
-            Str::contains($plano, ['imprim', 'impresora', 'toner', 'tinta', 'papel']) => 'Impresión',
-            Str::contains($plano, ['internet', 'wifi', ' red', 'conect', 'router']) => 'Red e Internet',
-            Str::contains($plano, ['mouse', 'teclado', 'parlante', 'audifono', 'camara', 'proyector', 'usb']) => 'Periféricos',
-            Str::contains($plano, ['programa', 'windows', 'virus', 'office', 'word', 'excel', 'sistema', 'pantalla azul', 'lento', 'se cuelga']) => 'Software',
-            Str::contains($plano, ['enciende', 'prende', 'apaga', 'pantalla', 'monitor', 'disco', 'fuente', 'ruido', 'bateria', 'cargador']) => 'Hardware',
+            (bool) preg_match('/\b(impresora|imprime|imprimir|toner|tinta|cartucho|atasco)\b/', $plano) => 'Impresión',
+            (bool) preg_match('/\b(internet|wifi|wi-fi|red|router|senal|conecta|conexion|cable de red)\b/', $plano) => 'Red e Internet',
+            (bool) preg_match('/\b(mouse|raton|teclado|monitor|parlante|parlantes|audifonos?|camara|microfono|usb)\b/', $plano) => 'Periféricos',
+            (bool) preg_match('/\b(programa|windows|office|word|excel|virus|sistema operativo|pantalla azul|instalar|instalacion|software|lenta|lento|actualizacion|contrasena)\b/', $plano) => 'Software',
+            (bool) preg_match('/\b(enciende|prende|apaga|placa|fuente|disco|memoria|ram|bateria|cargador|ventilador|pantalla|quemo|quemado)\b/', $plano) => 'Hardware',
             default => 'Otro',
         };
     }
 
-    private function limpiarCodigo(?string $codigo): ?string
+    /** Minúsculas, sin tildes ni signos: «¿Cuál es el estado de DIS-0001?» => «cual es el estado de dis-0001». */
+    public static function plano(string $texto): string
     {
-        $codigo = strtoupper(trim((string) $codigo));
+        $texto = mb_strtolower(trim($texto), 'UTF-8');
+        $texto = strtr($texto, [
+            'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u', 'ñ' => 'n',
+            'à' => 'a', 'è' => 'e', 'ì' => 'i', 'ò' => 'o', 'ù' => 'u',
+        ]);
+        $texto = preg_replace('/[^a-z0-9\-\s]/u', ' ', $texto);
 
-        return $codigo !== '' ? $codigo : null;
+        return trim(preg_replace('/\s+/', ' ', $texto));
+    }
+
+    /** INC-2026-7, «inc 2026 007» => INC-2026-007. */
+    public static function codigoIncidencia(string $texto): ?string
+    {
+        return self::normalizarIncidencia($texto);
+    }
+
+    private static function normalizarIncidencia(?string $texto): ?string
+    {
+        if ($texto !== null && preg_match('/\binc[\s\-_]*(\d{4})[\s\-_]*0*(\d{1,4})\b/i', $texto, $m)) {
+            return sprintf('INC-%s-%03d', $m[1], (int) $m[2]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Códigos de dispositivo escritos en el texto, en orden de confianza:
+     * primero el código interno (DIS-NNNN, también «dis 46») y luego los que parecen códigos patrimoniales.
+     *
+     * @return array<int,string>
+     */
+    public static function referenciasDeDispositivo(string $texto): array
+    {
+        $referencias = [];
+
+        if ($interno = Dispositivo::normalizarCodigoInterno($texto)) {
+            $referencias[] = $interno;
+        }
+
+        // Código patrimonial: empieza con letra, tiene guion y al menos un número (PC-LAB1-05, IMP-010).
+        if (preg_match_all('/\b[a-z][a-z0-9]{0,7}(?:-[a-z0-9]{1,12}){1,4}\b/i', $texto, $coincidencias)) {
+            foreach ($coincidencias[0] as $candidato) {
+                if (preg_match('/^(inc|dis)-/i', $candidato) || ! preg_match('/\d/', $candidato)) {
+                    continue;
+                }
+                $referencias[] = $candidato;
+            }
+        }
+
+        return array_values(array_unique($referencias));
+    }
+
+    /** Descripción de la falla: el mensaje sin códigos ni muletillas iniciales. */
+    public static function limpiarDescripcion(string $texto): ?string
+    {
+        $limpio = preg_replace('/\binc[\s\-_]*\d{4}[\s\-_]*\d{1,4}\b/i', ' ', $texto);
+        $limpio = preg_replace('/\bdis[\s\-_]*0*\d{1,6}\b/i', ' ', $limpio);
+        foreach (self::referenciasDeDispositivo($texto) as $referencia) {
+            $limpio = str_ireplace($referencia, ' ', $limpio);
+        }
+        $limpio = preg_replace('/^\s*(hola+|buenas(\s+(tardes|noches))?|buenos\s+d[ií]as)[\s,!.]*/iu', '', $limpio);
+        $limpio = preg_replace('/^\s*(quiero|necesito|deseo|quisiera)?\s*reportar\s*(una\s*)?/iu', '', $limpio);
+        $limpio = preg_replace('/\s+([:;,.])/u', '$1', $limpio);
+        $limpio = preg_replace('/\s+/u', ' ', $limpio);
+        $limpio = trim($limpio, " \t\n\r:;,.-");
+
+        return $limpio === '' ? null : $limpio;
+    }
+
+    // ------------------------------------------------------------------ Validación contra la base de datos
+
+    /** @param array<int,string> $referencias */
+    private function resolverDispositivo(array $referencias): array
+    {
+        foreach ($referencias as $referencia) {
+            if ($dispositivo = $this->buscarDispositivo($referencia)) {
+                return [$dispositivo, null];
+            }
+        }
+
+        return [null, $referencias[0] ?? null];
+    }
+
+    /** Busca por código interno (DIS-NNNN) o por código patrimonial, sin distinguir mayúsculas. */
+    public function buscarDispositivo(string $referencia): ?Dispositivo
+    {
+        $interno = Dispositivo::normalizarCodigoInterno($referencia);
+
+        if ($interno && ($dispositivo = Dispositivo::with('ubicacion')->where('codigo', $interno)->first())) {
+            return $dispositivo;
+        }
+
+        return Dispositivo::with('ubicacion')
+            ->whereRaw('LOWER(codigo_patrimonial) = ?', [mb_strtolower(trim($referencia))])
+            ->first();
+    }
+
+    /** ¿Hace falta consultar a Gemini? Solo cuando las reglas no resolvieron el mensaje por sí solas. */
+    private function reglasNoBastan(array $reglas): bool
+    {
+        return match ($reglas['intencion']) {
+            'desconocida', 'reportar_incidencia' => true,
+            'consultar_dispositivo' => $reglas['referencias'] === [],
+            'consultar_incidencia' => $reglas['incidencia'] === null,
+            default => false,
+        };
     }
 }

@@ -57,11 +57,11 @@ class ImportacionDispositivoController extends Controller
             $ayuda->setTitle('Instrucciones');
             $ayuda->fromArray([
                 ['Columna', 'Obligatoria', 'Qué escribir'],
-                ['codigo_patrimonial', 'Sí', 'Código único del equipo. Ejemplo: PC-001'],
+                ['codigo_patrimonial', 'No', 'Código patrimonial del equipo, si lo tiene (no puede repetirse). Ejemplo: PC-001. El código interno DIS-NNNN lo asigna el sistema.'],
                 ['tipo', 'Sí', 'Computadora, Laptop, Impresora, Proyector, etc.'],
                 ['marca', 'No', 'Ejemplo: HP'],
                 ['modelo', 'No', 'Ejemplo: ProDesk 400'],
-                ['serie', 'No', 'Número de serie del fabricante'],
+                ['serie', 'No', 'Número de serie del fabricante (no puede repetirse). Si no tiene, déjalo vacío o escribe S/N'],
                 ['caracteristicas', 'No', 'Procesador, memoria, disco, etc.'],
                 ['estado', 'No', 'operativo, en mantenimiento, inoperativo o de baja. Si se deja vacío: operativo'],
                 ['ubicacion', 'No', 'Nombre EXACTO de un ambiente ya registrado en el sistema'],
