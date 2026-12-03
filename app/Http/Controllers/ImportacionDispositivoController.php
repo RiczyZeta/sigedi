@@ -19,7 +19,7 @@ class ImportacionDispositivoController extends Controller
         return view('dispositivos.importar');
     }
 
-    public function store(Request $request, ImportadorDispositivos $importador): RedirectResponse
+    public function store(Request $request, ImportadorDispositivos $importador): RedirectResponse|View
     {
         $request->validate([
             'archivo' => ['required', 'file', 'extensions:xlsx', 'max:2048'],
@@ -36,7 +36,13 @@ class ImportacionDispositivoController extends Controller
             return back()->with('error', $e->getMessage());
         }
 
-        return back()->with('resultado', $resultado);
+        // El resumen puede ser grande (un renglón por dispositivo). Con SESSION_DRIVER=cookie
+        // (Wasmer) un flash con redirect superaría el límite de ~4 KB de la cookie y se perdería.
+        // Por eso se muestra en esta misma respuesta: now() lo deja disponible solo en esta
+        // petición y no lo escribe en la sesión.
+        session()->now('resultado', $resultado);
+
+        return view('dispositivos.importar', ['resultado' => $resultado]);
     }
 
     /** Descarga la plantilla .xlsx con los encabezados esperados y una hoja de instrucciones. */

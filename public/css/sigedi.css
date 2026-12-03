@@ -68,25 +68,48 @@ h1, h2, h3, h4, h5, h6 { letter-spacing: -.01em; }
 
 /* ---------- Barra superior ---------- */
 .sg-navbar { background: linear-gradient(90deg, var(--sg-green-dd), var(--sg-green-d)); padding: .55rem 0; }
+/* En pantallas muy anchas la barra no se estira más de lo necesario */
+.sg-navbar .sg-nav-wrap { max-width: 1680px; margin-left: auto; margin-right: auto; }
 .sg-stripe {
     height: 5px;
     background: linear-gradient(90deg, var(--sg-red) 0 33.33%, var(--sg-yellow) 33.33% 66.66%, var(--sg-green) 66.66% 100%);
 }
-.sg-brand { display: flex; align-items: center; gap: .75rem; text-decoration: none; color: #fff; }
+.sg-brand { display: flex; align-items: center; gap: .75rem; text-decoration: none; color: #fff; flex-shrink: 0; }
 .sg-brand:hover { color: #fff; }
 .sg-brand img { height: 46px; width: auto; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .35)); }
-.sg-brand-name { font-size: 1.35rem; font-weight: 800; letter-spacing: .08em; line-height: 1; }
+.sg-brand-name { font-size: 1.35rem; font-weight: 800; letter-spacing: .08em; line-height: 1; white-space: nowrap; }
 .sg-brand-sub { display: block; white-space: nowrap; font-size: .68rem; font-weight: 500; opacity: .8; letter-spacing: .02em; margin-top: .2rem; }
-.sg-navbar .nav-link {
-    color: rgba(255, 255, 255, .85); border-radius: .55rem; padding: .45rem .9rem !important; font-weight: 500;
-    display: flex; align-items: center; gap: .4rem;
+/* Se quitó el !important: ahora el relleno se ajusta por tamaño de pantalla (ver más abajo) */
+.sg-navbar .navbar-nav .nav-link {
+    color: rgba(255, 255, 255, .85); border-radius: .55rem; padding: .45rem .9rem; font-weight: 500;
+    display: flex; align-items: center; gap: .4rem; white-space: nowrap;
 }
-.sg-navbar .nav-link:hover { background: rgba(255, 255, 255, .12); color: #fff; }
-.sg-navbar .nav-link.active { background: rgba(254, 245, 12, .16); color: var(--sg-yellow); }
+.sg-navbar .navbar-nav .nav-link:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.sg-navbar .navbar-nav .nav-link.active { background: rgba(254, 245, 12, .16); color: var(--sg-yellow); }
+.sg-navbar .btn { white-space: nowrap; }
+.sg-nav-user { flex-shrink: 0; }
 .sg-user { color: #fff; font-size: .85rem; line-height: 1.15; text-align: right; }
+.sg-user .fw-semibold { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sg-role {
     display: inline-block; background: var(--sg-yellow); color: var(--sg-green-dd); font-weight: 700;
     border-radius: 999px; padding: .1rem .6rem; font-size: .68rem; text-transform: capitalize;
+}
+
+/* Barra en una sola línea desde 1200 px: menú un poco más compacto */
+@media (min-width: 1200px) {
+    .sg-navbar .navbar-nav .nav-link { padding-left: .65rem; padding-right: .65rem; font-size: .95rem; }
+    .sg-brand-sub { font-size: .72rem; }
+}
+/* Laptops de 1200 a 1399 px: menú más compacto, con los iconos visibles */
+@media (min-width: 1200px) and (max-width: 1399.98px) {
+    .sg-navbar .navbar-nav .nav-link { padding-left: .4rem; padding-right: .4rem; font-size: .86rem; gap: .3rem; }
+    .sg-user .fw-semibold { font-size: .88rem; }
+}
+/* Menú desplegado (celular y tablet) */
+@media (max-width: 1199.98px) {
+    .sg-navbar .navbar-collapse { padding-bottom: .75rem; }
+    .sg-user { text-align: left; }
+    .sg-user .fw-semibold { max-width: none; }
 }
 
 /* ---------- Pie ---------- */

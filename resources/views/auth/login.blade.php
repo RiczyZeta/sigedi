@@ -8,7 +8,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-    <link href="{{ asset('css/sigedi.css') }}?v=4" rel="stylesheet">
+    <link href="{{ asset('css/sigedi.css') }}?v=6" rel="stylesheet">
 </head>
 <body>
 <div class="sg-login">
@@ -47,12 +47,19 @@
 
                         <div class="mb-3">
                             <label for="password" class="form-label">Contraseña</label>
-                            <input type="password" id="password" name="password"
-                                   class="form-control @error('password') is-invalid @enderror"
-                                   autocomplete="current-password" required>
-                            @error('password')
-                                <div class="invalid-feedback">{{ $message }}</div>
-                            @enderror
+                            <div class="input-group has-validation">
+                                <input type="password" id="password" name="password"
+                                       class="form-control @error('password') is-invalid @enderror"
+                                       autocomplete="current-password" required>
+                                <button type="button" id="togglePassword" class="btn btn-outline-secondary"
+                                        aria-label="Mostrar contraseña" aria-controls="password" aria-pressed="false"
+                                        title="Mostrar contraseña">
+                                    <i class="bi bi-eye" aria-hidden="true"></i>
+                                </button>
+                                @error('password')
+                                    <div class="invalid-feedback">{{ $message }}</div>
+                                @enderror
+                            </div>
                         </div>
 
                         <div class="form-check mb-3">
@@ -65,8 +72,40 @@
                 </div>
             </div>
             <p class="text-center text-muted small mt-3 mb-0">© 2026 SIGEDI · I.E. INA 54 – Tambogrande</p>
+            <p class="text-center small mt-2 mb-0">
+                <a href="{{ route('legal.privacidad') }}">Política de privacidad</a> ·
+                <a href="{{ route('legal.eliminacion') }}">Eliminación de datos</a> ·
+                <a href="{{ route('legal.terminos') }}">Términos de servicio</a>
+            </p>
         </div>
     </section>
 </div>
+
+<script>
+    (function () {
+        var campo = document.getElementById('password');
+        var boton = document.getElementById('togglePassword');
+        if (!campo || !boton) { return; }
+        var icono = boton.querySelector('i');
+
+        function mostrar(visible) {
+            campo.type = visible ? 'text' : 'password';
+            icono.className = visible ? 'bi bi-eye-slash' : 'bi bi-eye';
+            var texto = visible ? 'Ocultar contraseña' : 'Mostrar contraseña';
+            boton.setAttribute('aria-pressed', visible ? 'true' : 'false');
+            boton.setAttribute('aria-label', texto);
+            boton.setAttribute('title', texto);
+        }
+
+        boton.addEventListener('click', function () {
+            mostrar(campo.type === 'password');
+            campo.focus();
+        });
+
+        // Al enviar el formulario o volver con el botón «atrás», la contraseña vuelve a ocultarse.
+        campo.form.addEventListener('submit', function () { mostrar(false); });
+        window.addEventListener('pageshow', function () { mostrar(false); });
+    })();
+</script>
 </body>
 </html>

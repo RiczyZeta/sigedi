@@ -14,6 +14,7 @@ use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\RoleMiddleware;
 use App\Models\Role;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\PaginaLegalController;
 
 Route::redirect('/', '/panel');
 
@@ -80,5 +81,26 @@ Route::middleware(['auth', EnsureUserIsActive::class])->group(function () {
         // Asignación de técnicos (Sprint 3)
         Route::patch('incidencias/{incidencia}/asignar', [IncidenciaController::class, 'asignar'])
             ->name('incidencias.asignar');
+
+
+
     });
 });
+            /*
+|--------------------------------------------------------------------------
+| RUTAS PÚBLICAS DE PRIVACIDAD (pegar al final de routes/web.php)
+|--------------------------------------------------------------------------
+| Deben quedar FUERA de cualquier grupo con middleware "auth": Meta y sus
+| revisores las abren sin iniciar sesión.
+
+| 2) Pegar estas dos rutas al final del archivo:
+*/
+
+Route::get('/privacidad', [PaginaLegalController::class, 'privacidad'])
+    ->name('legal.privacidad');
+
+Route::get('/eliminacion-datos', [PaginaLegalController::class, 'eliminacionDatos'])
+    ->name('legal.eliminacion');
+
+Route::get('/terminos', [PaginaLegalController::class, 'terminos'])
+    ->name('legal.terminos');

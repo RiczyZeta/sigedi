@@ -8,11 +8,11 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-    <link href="{{ asset('css/sigedi.css') }}?v=5" rel="stylesheet">
+    <link href="{{ asset('css/sigedi.css') }}?v=6" rel="stylesheet">
 </head>
 <body>
-<nav class="navbar navbar-expand-md navbar-dark sg-navbar">
-    <div class="container">
+<nav class="navbar navbar-expand-xl navbar-dark sg-navbar">
+    <div class="container-fluid px-3 px-xxl-4 sg-nav-wrap">
         <a class="sg-brand" href="{{ route('panel') }}">
             <img src="{{ asset('img/insignia-256.png') }}" alt="Insignia de la I.E. INA 54">
             <span>
@@ -25,7 +25,7 @@
             <span class="navbar-toggler-icon"></span>
         </button>
         <div class="collapse navbar-collapse" id="menu">
-            <ul class="navbar-nav ms-md-4 me-auto gap-md-1 mt-3 mt-md-0">
+            <ul class="navbar-nav ms-xl-3 me-auto gap-xl-1 mt-3 mt-xl-0">
                 <li class="nav-item">
                     <a class="nav-link {{ request()->routeIs('panel') ? 'active' : '' }}" href="{{ route('panel') }}">
                         <i class="bi bi-grid-1x2-fill"></i> Panel</a>
@@ -58,14 +58,14 @@
                 @endif
                 @include('sprint6.partials.menu')
             </ul>
-            <div class="d-flex align-items-center gap-3 mt-3 mt-md-0">
+            <div class="d-flex align-items-center gap-2 gap-xxl-3 mt-3 mt-xl-0 sg-nav-user">
                 <div class="sg-user">
-                    <div class="fw-semibold">{{ auth()->user()->name }}</div>
+                    <div class="fw-semibold" title="{{ auth()->user()->name }}">{{ auth()->user()->name }}</div>
                     <span class="sg-role">{{ auth()->user()->role->nombre }}</span>
                 </div>
                 <form method="POST" action="{{ route('logout') }}">
                     @csrf
-                    <button type="submit" class="btn btn-sm btn-outline-light"><i class="bi bi-box-arrow-right"></i> Cerrar sesión</button>
+                    <button type="submit" class="btn btn-sm btn-outline-light" title="Cerrar sesión"><i class="bi bi-box-arrow-right"></i> Salir</button>
                 </form>
             </div>
         </div>

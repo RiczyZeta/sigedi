@@ -9,8 +9,6 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use InvalidArgumentException;
-use PhpOffice\PhpSpreadsheet\Exception as ExcelException;
-use PhpOffice\PhpSpreadsheet\IOFactory;
 
 /**
  * HU06 - Importación del inventario desde Excel (.xlsx).
@@ -46,15 +44,9 @@ class ImportadorDispositivos
      */
     public function importar(string $ruta): array
     {
-        try {
-            $lector = IOFactory::createReader('Xlsx');
-            $lector->setReadDataOnly(true);
-            $hoja = $lector->load($ruta)->getActiveSheet();
-        } catch (ExcelException $e) {
-            throw new InvalidArgumentException('El archivo no es un Excel (.xlsx) válido.');
-        }
-
-        $filas = $hoja->toArray(null, true, true, false);
+        // Lector propio: PhpSpreadsheet necesita ZipArchive para leer y Wasmer no lo incluye.
+        // Lanza InvalidArgumentException si el archivo no es un .xlsx válido.
+        $filas = LectorXlsx::leer($ruta);
         $encabezado = array_map(fn ($c) => Str::lower(trim((string) $c)), array_shift($filas) ?? []);
 
         $faltantes = array_diff(self::OBLIGATORIAS, $encabezado);
